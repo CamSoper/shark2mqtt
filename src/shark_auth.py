@@ -307,9 +307,17 @@ class SharkAuth:
 
                     # Click Continue/Submit (Auth0 uses "Continue" button)
                     submit_btn = page.locator(
-                        'button[type="submit"], button:has-text("Continue")'
+                        'button[type="submit"]:not([aria-hidden="true"]), '
+                        'button:has-text("Continue"):not([aria-hidden="true"])'
                     ).first
-                    await submit_btn.click()
+                    try:
+                        await submit_btn.click(timeout=10000)
+                    except Exception as click_err:
+                        logger.debug(
+                            "Continue click failed (%s); pressing Enter instead",
+                            type(click_err).__name__,
+                        )
+                        await username_input.press("Enter")
 
                     # Wait for password field to appear (second step)
                     password_input = page.locator(

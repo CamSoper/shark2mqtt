@@ -126,6 +126,8 @@ class SkegoxApi:
 
         Returns the household ID if found, or None.
         """
+        if not self._region.has_ayla:
+            return None
         # Get a SND from Ayla
         session = await self._get_session()
         id_token = self._auth.id_token

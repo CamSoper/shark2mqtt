@@ -19,6 +19,10 @@ class RegionConfig:
     skegox_base: str
     skegox_api_key: str
 
+    @property
+    def has_ayla(self) -> bool:
+        return bool(self.ayla_login_url and self.ayla_device_url)
+
 
 REGIONS: dict[str, RegionConfig] = {
     "us": RegionConfig(
@@ -44,6 +48,18 @@ REGIONS: dict[str, RegionConfig] = {
         ayla_app_secret="android_shark_prod-xuf9mlHOo0p3Ty5bboFROSyRBlE",
         skegox_base="https://stakra.rannsaka.thor.skegox.com",
         skegox_api_key="T5m8d45crZDV9I5aCEZr4n2gSqJW64r2RNXqqhh1",
+    ),
+    "apac": RegionConfig(
+        auth0_url="https://loginaus.sharkninja.com",
+        auth0_token_url="https://loginaus.sharkninja.com/oauth/token",
+        auth0_client_id="MpDFWDtNvj7drgGzpokHdnh3UqrmA4PB",
+        auth0_redirect_uri="com.sharkninja.shark://loginaus.sharkninja.com/ios/com.sharkninja.shark/callback",
+        ayla_login_url="",
+        ayla_device_url="",
+        ayla_app_id="",
+        ayla_app_secret="",
+        skegox_base="https://stakra.fimm.thor.skegox.com",
+        skegox_api_key="hsB8npwNlw12FkV1bqp0s2Ced7WkK9AQwzbZcEW9",
     ),
 }
 
