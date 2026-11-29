@@ -22,6 +22,7 @@ def mock_config():
     config.poll_interval = 5  # short for tests
     config.poll_interval_active = 1
     config.mqtt_prefix = "shark2mqtt"
+    config.shark_region = "us"
     config.ayla_merge = False
     config.mop_robots = ""
     config.no_mop_robots = ""

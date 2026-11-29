@@ -13,6 +13,7 @@ import aiomqtt
 
 from .ayla_api import AylaApi, MardData, debug_dump_mard_structure, parse_mard
 from .config import Settings
+from .const import REGIONS
 from .exc import SharkAuthError
 from .map_render import render_map_svg
 from .mqtt_client import MqttClient
@@ -312,7 +313,9 @@ async def poll_loop(
                     "Skegox returned %d device(s): %s",
                     len(skegox_snds), skegox_names or "(none)",
                 )
-            if skegox_snds and not config.ayla_merge:
+            if not REGIONS[config.shark_region].has_ayla:
+                pass  # skegox-only region: no Ayla fallback
+            elif skegox_snds and not config.ayla_merge:
                 if first_poll:
                     logger.info("Using skegox API, skipping Ayla")
             else:
@@ -427,7 +430,11 @@ async def run(config: Settings) -> None:
         ayla_room_data: dict[str, tuple[str, list[str]]] = {}
         ayla_mard: dict[str, MardData] = {}
         try:
-            ayla_vacuums = await ayla_api.get_devices()
+            ayla_vacuums = (
+                await ayla_api.get_devices()
+                if REGIONS[config.shark_region].has_ayla
+                else []
+            )
             for v in ayla_vacuums:
                 # The property can be present with a None value (seen on an RV2820ZEUS).
                 bsn = v._properties.get("GET_Battery_Serial_Num") or ""

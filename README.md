@@ -4,6 +4,8 @@ Bridge SharkNinja robot vacuums to [Home Assistant](https://www.home-assistant.i
 
 > [!NOTE]
 > **EU region support:** Set `SHARK_REGION=eu` to use with EU Shark accounts. Thanks to [@hjennerway](https://github.com/hjennerway) for capturing the EU API traffic that made this possible.
+>
+> **APAC region support:** Set `SHARK_REGION=apac` to use with APAC Shark accounts. APAC accounts use the skegox backend only, so Ayla-based features (`AYLA_MERGE`, Ayla room fallback) don't apply. Thanks to [@fanuch](https://github.com/fanuch) for testing against a real APAC account.
 
 ## Confirmed Working Models
 
@@ -65,7 +67,7 @@ volumes:
 | `SHARK_USERNAME` | Yes | | Shark account email |
 | `SHARK_PASSWORD` | Yes | | Shark account password |
 | `MQTT_HOST` | Yes | | MQTT broker hostname |
-| `SHARK_REGION` | No | `us` | `us` or `eu` |
+| `SHARK_REGION` | No | `us` | `us`, `eu` or `apac` |
 | `SHARK_HOUSEHOLD_ID` | No | Auto-discovered | SharkNinja household ID |
 | `MQTT_PORT` | No | `1883` | MQTT broker port |
 | `MQTT_USERNAME` | No | | MQTT broker username |

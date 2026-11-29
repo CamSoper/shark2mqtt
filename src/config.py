@@ -12,7 +12,7 @@ class Settings(BaseSettings):
     # Shark account
     shark_username: str
     shark_password: str
-    shark_region: str = Field(default="us", pattern=r"^(us|eu)$")
+    shark_region: str = Field(default="us", pattern=r"^(us|eu|apac)$")
 
     # MQTT broker
     mqtt_host: str
