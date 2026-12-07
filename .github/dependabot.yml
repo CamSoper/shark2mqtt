@@ -6,6 +6,10 @@ updates:
     directory: /
     schedule:
       interval: monthly
+    # Major versions are a deliberate upgrade, not a monthly chore.
+    ignore:
+      - dependency-name: '*'
+        update-types: ['version-update:semver-major']
     groups:
       python:
         patterns: ['*']
@@ -13,6 +17,11 @@ updates:
     directory: /
     schedule:
       interval: monthly
+    # A new major can change inputs; the deploy job only runs on a release,
+    # so take those on purpose, not monthly.
+    ignore:
+      - dependency-name: '*'
+        update-types: ['version-update:semver-major']
     groups:
       actions:
         patterns: ['*']
