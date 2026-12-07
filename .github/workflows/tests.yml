@@ -32,7 +32,8 @@ jobs:
         run: pip install -r requirements-dev.txt
 
       - name: Run tests
-        run: python -m pytest tests/ -v -W error
+        # Coverage is reported, not enforced (SHK-27).
+        run: python -m pytest tests/ -v -W error --cov=src --cov-report=term-missing
 
       # Known vulnerabilities in what ships in the image (SHK-20).
       - name: Audit dependencies

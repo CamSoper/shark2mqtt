@@ -133,3 +133,11 @@ def _no_internet(monkeypatch):
 
     monkeypatch.setattr(socket.socket, "connect", connect)
     monkeypatch.setattr(socket.socket, "connect_ex", connect_ex)
+
+
+@pytest.fixture(autouse=True)
+def _fast_command_settle(monkeypatch):
+    """The 5 s post-command wait is real-time; tests don't need it."""
+    from src import main
+
+    monkeypatch.setattr(main, "COMMAND_SETTLE_SECONDS", 0.01)

@@ -193,14 +193,19 @@ def debug_dump_mard_structure(
 class AylaApi:
     """Async client for the Ayla Networks IoT API."""
 
-    def __init__(self, config: Settings, auth: SharkAuth) -> None:
-        self._region: RegionConfig = REGIONS[config.shark_region]
+    def __init__(
+        self, config: Settings, auth: SharkAuth, *,
+        session: aiohttp.ClientSession | None = None,
+        region: RegionConfig | None = None,
+    ) -> None:
+        # session/region: seams for tests (a loopback server).
+        self._region: RegionConfig = region or REGIONS[config.shark_region]
         self._pause_operating_mode = int(getattr(config, "pause_operating_mode", 1))
         self._auth = auth
         self._access_token: str | None = None
         self._refresh_token: str | None = None
         self._token_expiry: datetime | None = None
-        self._session: aiohttp.ClientSession | None = None
+        self._session: aiohttp.ClientSession | None = session
         # Ayla MARD per datapoint URL (and which robot it belongs to).
         self._mard_cache: dict[str, MardData] = {}
         self._mard_dsn: dict[str, str] = {}
@@ -329,6 +334,8 @@ class AylaApi:
         wait=wait_exponential(multiplier=1, min=2, max=60),
         stop=stop_after_attempt(3),
         before_sleep=before_sleep_log(logger, logging.WARNING),
+        # Callers get the real error, not tenacity's RetryError.
+        reraise=True,
     )
     async def _request(
         self, method: str, url: str, **kwargs: Any

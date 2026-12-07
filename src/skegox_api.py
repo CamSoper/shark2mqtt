@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any
 import aiohttp
 
 from .commands import command_property, level_value
-from .const import REGIONS
+from .const import REGIONS, RegionConfig
 from .http_util import read_capped
 from .exc import SharkAuthError, SkegoxApiError
 
@@ -39,11 +39,16 @@ SKEGOX_CALLER = "ENDUSER_MOBILEAPP"
 class SkegoxApi:
     """Async client for the SharkNinja cloud API."""
 
-    def __init__(self, config: Settings, auth: SharkAuth) -> None:
+    def __init__(
+        self, config: Settings, auth: SharkAuth, *,
+        session: aiohttp.ClientSession | None = None,
+        region: RegionConfig | None = None,
+    ) -> None:
+        # session/region: seams for tests (a loopback server).
         self._config = config
         self._auth = auth
-        self._region = REGIONS[config.shark_region]
-        self._session: aiohttp.ClientSession | None = None
+        self._region = region or REGIONS[config.shark_region]
+        self._session: aiohttp.ClientSession | None = session
         self._household_id: str | None = None
         self._user_id: str | None = None
         self._no_household = False
