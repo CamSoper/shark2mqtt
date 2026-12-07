@@ -140,8 +140,12 @@ class TestImageLayout:
 
     def test_chromium_runs_as_root(self):
         """The add-on runs as root, where Chromium needs --no-sandbox."""
+        from src.shark_auth import chromium_launch_kwargs
+
+        root = chromium_launch_kwargs(False, "/x/chrome", sandbox=False)
+        assert "--no-sandbox" in root["args"] and root["chromium_sandbox"] is False
         src = (ROOT / "src" / "shark_auth.py").read_text()
-        assert "--no-sandbox" in src
+        assert "os.geteuid() != 0" in src, "the sandbox is only tried when not root"
 
     def test_publish_workflow_tags_and_platforms(self):
         wf = (ROOT / ".github" / "workflows" / "docker-publish.yml").read_text()
@@ -150,7 +154,7 @@ class TestImageLayout:
         assert "type=semver,pattern={{major}}.{{minor}}" in wf
         assert "type=semver,pattern={{major}}" in wf
         assert "value=latest" in wf
-        assert "linux/amd64" in wf and "linux/arm64" in wf
+        assert "linux/amd64,linux/arm64" in wf, "release images stay multi-arch"
 
 
 # --- MQTT topics and discovery (golden snapshot) ---------------------------

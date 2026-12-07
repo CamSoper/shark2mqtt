@@ -74,6 +74,24 @@ class TokenData(BaseModel):
     saved_at: str | None = None
 
 
+def chromium_launch_kwargs(
+    headless: bool, chromium_path: str | None, sandbox: bool,
+) -> dict[str, Any]:
+    """Arguments for chromium.launch(). Without the sandbox (root, or a
+    container that can't run it) Chromium needs --no-sandbox."""
+    args = [] if sandbox else ["--no-sandbox", "--disable-setuid-sandbox"]
+    kwargs: dict[str, Any] = {
+        "headless": headless,
+        "args": args,
+        "chromium_sandbox": sandbox,
+    }
+    if not headless:
+        args.append("--disable-gpu")
+        kwargs["executable_path"] = chromium_path
+        logger.debug("Using Chromium at %s", chromium_path)
+    return kwargs
+
+
 class SharkAuth:
     """Manages Auth0 authentication lifecycle."""
 
@@ -351,16 +369,25 @@ class SharkAuth:
         auth_code_future: asyncio.Future[str] = asyncio.get_event_loop().create_future()
 
         async with async_playwright() as p:
-            launch_args = ["--no-sandbox", "--disable-setuid-sandbox"]
-            launch_kwargs: dict[str, Any] = {
-                "headless": headless,
-                "args": launch_args,
-            }
-            if not headless:
-                launch_args.append("--disable-gpu")
-                launch_kwargs["executable_path"] = chromium_path
-                logger.debug("Using Chromium at %s", chromium_path)
-            browser = await p.chromium.launch(**launch_kwargs)
+            # Chromium's sandbox can't run as root, and the HA add-on runs us
+            # as root, so there it stays off. As any other user, try it
+            # first and fall back if the container can't support it (SHK-22).
+            sandbox = os.geteuid() != 0
+            try:
+                browser = await p.chromium.launch(
+                    **chromium_launch_kwargs(headless, chromium_path, sandbox),
+                )
+            except Exception:
+                if not sandbox:
+                    raise
+                logger.warning(
+                    "Chromium couldn't start with its sandbox in this container; "
+                    "starting it without",
+                    exc_info=logger.isEnabledFor(logging.DEBUG),
+                )
+                browser = await p.chromium.launch(
+                    **chromium_launch_kwargs(headless, chromium_path, False),
+                )
             debug_har: str | None = None
             context = None
             try:

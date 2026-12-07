@@ -1,0 +1,5 @@
+# Tests and checks only; not installed in the image.
+-r requirements.txt
+pytest>=8.0,<9
+pytest-asyncio>=0.24,<1
+pip-audit==2.10.1
