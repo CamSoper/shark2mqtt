@@ -89,3 +89,18 @@ def make_skegox_device(
             },
         },
     }
+
+
+@pytest.fixture(autouse=True)
+def _no_internet(monkeypatch):
+    """Tests may only talk to loopback: never to Shark, Ayla, Auth0 or skegox."""
+    import socket
+
+    real = socket.getaddrinfo
+
+    def guarded(host, *args, **kwargs):
+        if host not in ("localhost", "127.0.0.1", "::1", None):
+            raise OSError(f"test tried to reach {host!r}; tests are offline-only")
+        return real(host, *args, **kwargs)
+
+    monkeypatch.setattr(socket, "getaddrinfo", guarded)

@@ -10,6 +10,7 @@ import signal
 from typing import Any
 
 import aiomqtt
+from aiomqtt.exceptions import MqttConnectError
 
 from .ayla_api import AylaApi, MardData, debug_dump_mard_structure, parse_mard
 from .config import Settings
@@ -28,15 +29,92 @@ logger = logging.getLogger("shark2mqtt")
 _MQTT_AUTH_RCS = frozenset({4, 5, 134, 135})
 
 
-def _is_mqtt_auth_failure(err: aiomqtt.MqttError) -> bool:
+# Reconnect backoff after the broker drops or refuses us.
+MQTT_RECONNECT_MIN_SECONDS = 2
+MQTT_RECONNECT_MAX_SECONDS = 300
+
+
+def _is_mqtt_auth_failure(err: BaseException) -> bool:
     """Whether an MQTT error is a credential rejection.
+
+    Only a refused CONNECT counts: paho also uses rc 4 for "not connected"
+    (MQTT_ERR_NO_CONN) when a publish hits a dropped connection, which is
+    not a credentials problem at all.
 
     aiomqtt carries the code on `rc`, as a bare int on MQTT 3.1.1 and a
     paho ReasonCode (which holds the number in `.value`) on MQTT 5, so the
     number has to be dug out rather than matched in the message text.
     """
+    if not isinstance(err, MqttConnectError):
+        return False
     rc = getattr(err, "rc", None)
     return getattr(rc, "value", rc) in _MQTT_AUTH_RCS
+
+
+def _log_mqtt_error(config: Settings, err: BaseException, retry_in: float) -> None:
+    """Log a broker failure, with the credentials hint only when it applies."""
+    logger.error(
+        "MQTT broker error (%s:%s): %s. Reconnecting in %ds.",
+        config.mqtt_host, config.mqtt_port, err, retry_in,
+    )
+    if _is_mqtt_auth_failure(err):
+        logger.error(
+            "The broker rejected the connection as unauthorized. "
+            "MQTT_USERNAME is %s. If the broker requires a login, "
+            "anonymous connections are refused — set MQTT_USERNAME and "
+            "MQTT_PASSWORD to match a broker account.",
+            f"set to {config.mqtt_username!r}"
+            if config.mqtt_username else "not set (connecting anonymously)",
+        )
+
+
+class _Shutdown(Exception):
+    """Raised by the shutdown watcher to end the task group cleanly.
+
+    A plain Exception, not SystemExit: asyncio re-raises SystemExit out of
+    the event loop itself, which would skip closing the HTTP sessions.
+    """
+
+
+class AylaPrefetch:
+    """Ayla room data, fetched once, after the first successful Shark login.
+
+    MARD (Mobile_App_Room_Definition) is the authoritative source for room
+    names and floor_id; Robot_Room_List from either API may contain
+    phantoms or placeholders (issue #4). Fetching it lazily, from the poll
+    loop, means a broker or auth outage at startup costs no Ayla calls.
+    """
+
+    def __init__(
+        self,
+        room_data: dict[str, tuple[str, list[str]]],
+        mard: dict[str, MardData],
+    ) -> None:
+        self.room_data = room_data
+        self.mard = mard
+        self.done = False
+
+    async def ensure(self, ayla_api: AylaApi) -> None:
+        if self.done:
+            return
+        self.done = True
+        try:
+            ayla_vacuums = await ayla_api.get_devices()
+            for v in ayla_vacuums:
+                # The property can be present with a None value (seen on an RV2820ZEUS).
+                bsn = v._properties.get("GET_Battery_Serial_Num") or ""
+                snd = bsn.split("-")[-1] if "-" in bsn else ""
+                if snd and v.rooms:
+                    self.room_data[snd] = (v.floor_id, v.rooms)
+                    logger.info("Ayla room fallback for %s: %s", snd, v.rooms)
+                if snd and (v.room_name_map or v.rooms):
+                    self.mard[snd] = MardData(
+                        v.room_name_map or {},
+                        v.rooms,
+                        v.floor_id or None,
+                    )
+        except Exception:
+            logger.warning("Failed to prefetch Ayla room data", exc_info=True)
 
 
 class CommandRouter:
@@ -211,8 +289,13 @@ async def poll_loop(
     ayla_room_data: dict[str, tuple[str, list[str]]],
     ayla_mard: dict[str, MardData],
     command_event: asyncio.Event,
+    ayla_prefetch: AylaPrefetch | None = None,
 ) -> None:
-    """Periodically poll device state and publish to MQTT."""
+    """Periodically poll device state and publish to MQTT.
+
+    MQTT errors propagate (the caller reconnects); everything else is
+    logged and retried next cycle.
+    """
     prev_errors: dict[str, int] = {}
     first_poll = True
     # Skegox MARD cache — fetched once per session per device. MARD
@@ -228,6 +311,8 @@ async def poll_loop(
         any_active = False
         try:
             await auth.ensure_authenticated()
+            if ayla_prefetch is not None:
+                await ayla_prefetch.ensure(ayla_api)
 
             # --- Skegox devices (primary) ---
             skegox_snds: set[str] = set()
@@ -344,6 +429,8 @@ async def poll_loop(
 
             first_poll = False
 
+        except aiomqtt.MqttError:
+            raise
         except SharkAuthError as e:
             logger.error("Auth error during poll: %s", e)
             await mqtt.publish_status({"state": "auth_error", "message": str(e)})
@@ -416,73 +503,74 @@ async def run(config: Settings) -> None:
         loop.add_signal_handler(sig, stop_event.set)
 
     router = CommandRouter(api, ayla_api, devices_map)
+    # Kept across MQTT reconnects so the Ayla prefetch runs once per process.
+    prefetch = AylaPrefetch({}, {})
 
     try:
-        await auth.ensure_authenticated()
-
-        # Prefetch Ayla room data once at startup. MARD
-        # (Mobile_App_Room_Definition) is the authoritative source for
-        # room names and floor_id; Robot_Room_List from either API may
-        # contain phantoms or placeholders. See issue #4.
-        ayla_room_data: dict[str, tuple[str, list[str]]] = {}
-        ayla_mard: dict[str, MardData] = {}
-        try:
-            ayla_vacuums = await ayla_api.get_devices()
-            for v in ayla_vacuums:
-                # The property can be present with a None value (seen on an RV2820ZEUS).
-                bsn = v._properties.get("GET_Battery_Serial_Num") or ""
-                snd = bsn.split("-")[-1] if "-" in bsn else ""
-                if snd and v.rooms:
-                    ayla_room_data[snd] = (v.floor_id, v.rooms)
-                    logger.info("Ayla room fallback for %s: %s", snd, v.rooms)
-                if snd and (v.room_name_map or v.rooms):
-                    ayla_mard[snd] = MardData(
-                        v.room_name_map or {},
-                        v.rooms,
-                        v.floor_id or None,
-                    )
-        except Exception:
-            logger.warning("Failed to prefetch Ayla room data", exc_info=True)
-
-        async with mqtt:
-            await mqtt.publish_status({"state": "online"})
-
-            command_event = asyncio.Event()
-
-            async with asyncio.TaskGroup() as tg:
-                tg.create_task(poll_loop(api, ayla_api, mqtt, auth, config, devices_map, ayla_room_data, ayla_mard, command_event))
-                tg.create_task(mqtt.command_listener(router, devices_map, command_event))
-
-                async def _shutdown_watcher() -> None:
-                    await stop_event.wait()
-                    logger.info("Shutdown signal received")
-                    raise SystemExit(0)
-
-                tg.create_task(_shutdown_watcher())
-
+        await _run_connected(
+            config, mqtt, api, ayla_api, auth, router, devices_map,
+            prefetch, stop_event,
+        )
     except (SystemExit, KeyboardInterrupt):
         logger.info("Shutting down gracefully")
-    except aiomqtt.MqttError as e:
-        # A broker rejection used to surface as a bare aiomqtt traceback,
-        # which reads like a shark2mqtt crash even though authentication
-        # to SharkNinja succeeded and only the MQTT hop failed (issue #40).
-        logger.error(
-            "MQTT broker error (%s:%s): %s",
-            config.mqtt_host, config.mqtt_port, e,
-        )
-        if _is_mqtt_auth_failure(e):
-            logger.error(
-                "The broker rejected the connection as unauthorized. "
-                "MQTT_USERNAME is %s. If the broker requires a login, "
-                "anonymous connections are refused — set MQTT_USERNAME and "
-                "MQTT_PASSWORD to match a broker account.",
-                f"set to {config.mqtt_username!r}"
-                if config.mqtt_username else "not set (connecting anonymously)",
-            )
-        raise SystemExit(1) from e
     finally:
         await api.close()
         await ayla_api.close()
+
+
+async def _run_connected(
+    config: Settings,
+    mqtt: MqttClient,
+    api: SkegoxApi,
+    ayla_api: AylaApi,
+    auth: SharkAuth,
+    router: CommandRouter,
+    devices_map: dict[str, SharkVacuum],
+    prefetch: AylaPrefetch,
+    stop_event: asyncio.Event,
+) -> None:
+    """Connect to MQTT and run, reconnecting with backoff when it drops.
+
+    MQTT comes first: Shark auth happens inside the poll loop, so an auth
+    failure is published as auth_error and retried on the persisted
+    circuit breaker, instead of crashing and restarting the container.
+    """
+    delay = MQTT_RECONNECT_MIN_SECONDS
+    while not stop_event.is_set():
+        connected = False
+        try:
+            async with mqtt:
+                connected = True
+                await mqtt.publish_status({"state": "online"})
+                command_event = asyncio.Event()
+
+                async with asyncio.TaskGroup() as tg:
+                    tg.create_task(poll_loop(
+                        api, ayla_api, mqtt, auth, config, devices_map,
+                        prefetch.room_data, prefetch.mard, command_event,
+                        ayla_prefetch=prefetch,
+                    ))
+                    tg.create_task(mqtt.command_listener(router, devices_map, command_event))
+
+                    async def _shutdown_watcher() -> None:
+                        await stop_event.wait()
+                        logger.info("Shutdown signal received")
+                        raise _Shutdown
+
+                    tg.create_task(_shutdown_watcher())
+        except* _Shutdown:
+            pass
+        except* aiomqtt.MqttError as eg:
+            if connected:
+                delay = MQTT_RECONNECT_MIN_SECONDS
+            _log_mqtt_error(config, eg.exceptions[0], delay)
+
+        try:
+            await asyncio.wait_for(stop_event.wait(), timeout=delay)
+        except TimeoutError:
+            pass
+        delay = min(delay * 2, MQTT_RECONNECT_MAX_SECONDS)
+    logger.info("Shutting down gracefully")
 
 
 def main() -> None:

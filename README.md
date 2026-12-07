@@ -158,7 +158,7 @@ If you always supply tokens this way, set `BROWSER_LOGIN=false` so the service n
 
 The refresh token is long-lived, so once you have a working `shark2mqtt_tokens.json` the browser flow shouldn't be needed again unless SharkNinja revokes the session (e.g. after a password change).
 
-Repeated failed attempts can temporarily lock your SharkNinja account, so if the challenge is failing, stop the retry loop (set restart policy to `no` or use `--auth-once`) before trying again.
+Repeated failed attempts can temporarily lock your SharkNinja account, so shark2mqtt rations them: at most 3 browser logins a day, and a 30-minute pause after 2 failures in a row (or after Auth0 rate-limits it). A login failure no longer exits the service: it stays connected to MQTT, sets `shark2mqtt/status` to `auth_error`, and tries again later. That allowance is saved in `shark2mqtt_authstate.json` next to the token file, so restarting the container doesn't reset it. Copying in a fresh `shark2mqtt_tokens.json` and restarting clears the pause (not the daily limit). If Auth0 itself is down or rate-limiting (HTTP 429/5xx), shark2mqtt waits and retries the saved refresh token instead of starting a browser login. Only the last 5 `auth_failure_*.png` screenshots are kept.
 
 ### If login says "Your account has been locked"
 

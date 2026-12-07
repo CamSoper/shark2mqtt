@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import logging
@@ -51,6 +52,10 @@ class MqttClient:
             password=self._config.mqtt_password,
             will=will,
         )
+        # A reconnect gets a fresh broker session, which may have lost the
+        # retained configs (no persistence), so publish everything again.
+        self._discovery_sigs.clear()
+        self._map_sigs.clear()
         await self._client.__aenter__()
         # Announce online
         await self._publish(f"{self._prefix}/status", {"state": "online"}, retain=True)
@@ -59,9 +64,14 @@ class MqttClient:
 
     async def __aexit__(self, *args: Any) -> None:
         if self._client:
-            await self._publish(f"{self._prefix}/status", {"state": "offline"}, retain=True)
-            await self._client.__aexit__(*args)
+            client = self._client
+            # The connection may already be gone (that's often why we're
+            # leaving); the broker then sends the LWT instead.
+            with contextlib.suppress(aiomqtt.MqttError):
+                await self._publish(f"{self._prefix}/status", {"state": "offline"}, retain=True)
             self._client = None
+            with contextlib.suppress(aiomqtt.MqttError):
+                await client.__aexit__(*args)
 
     async def _publish(self, topic: str, payload: Any, retain: bool = False) -> None:
         assert self._client is not None
@@ -670,18 +680,25 @@ class MqttClient:
         await self._client.subscribe(f"{self._prefix}/+/clean_mode")
 
         async for message in self._client.messages:
-            topic = message.topic.value
-            payload = message.payload.decode() if isinstance(message.payload, bytes) else str(message.payload)
-            device_id = self._extract_dsn(topic)
-
-            if not device_id:
-                continue
-
-            if device_id not in devices:
-                logger.warning("Command for unknown device: %s", device_id)
-                continue
-
+            # Everything per message is inside the try: one malformed or
+            # non-UTF-8 payload must never end the listener (and with it the
+            # whole service, crash-looping if the message is retained).
             try:
+                topic = message.topic.value
+                raw = message.payload
+                if isinstance(raw, (bytes, bytearray)):
+                    payload = bytes(raw).decode("utf-8", errors="replace")
+                else:
+                    payload = str(raw)
+                device_id = self._extract_dsn(topic)
+
+                if not device_id:
+                    continue
+
+                if device_id not in devices:
+                    logger.warning("Command for unknown device: %s", device_id)
+                    continue
+
                 if topic.endswith("/command"):
                     command = payload.strip().lower()
                     logger.info("Command received: %s for %s", command, device_id)
@@ -720,8 +737,10 @@ class MqttClient:
                         logger.warning("Unknown clean mode: %s", mode)
                 if command_event is not None:
                     command_event.set()
+            except aiomqtt.MqttError:
+                raise
             except Exception:
-                logger.exception("Failed to handle command on %s", topic)
+                logger.exception("Failed to handle command on %s", getattr(message.topic, "value", "?"))
 
     async def _handle_clean_room(
         self, handler: Any, device_id: str, payload: str,

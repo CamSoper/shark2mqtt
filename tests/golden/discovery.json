@@ -1,0 +1,1082 @@
+{
+  "discovery": {
+    "homeassistant/binary_sensor/shark2mqtt_DSN_BASIC_charging/config": {
+      "payload": {
+        "availability_topic": "shark2mqtt/DSN_BASIC/available",
+        "device": {
+          "identifiers": [
+            "shark2mqtt_DSN_BASIC"
+          ],
+          "manufacturer": "SharkNinja",
+          "model": "RV2001",
+          "name": "Rodimus",
+          "sw_version": ""
+        },
+        "device_class": "battery_charging",
+        "name": "Charging",
+        "object_id": "rodimus_charging",
+        "payload_available": "online",
+        "payload_not_available": "offline",
+        "payload_off": false,
+        "payload_on": true,
+        "state_topic": "shark2mqtt/DSN_BASIC/attributes",
+        "unique_id": "shark2mqtt_DSN_BASIC_charging",
+        "value_template": "{{ value_json.is_charging }}"
+      },
+      "retain": true
+    },
+    "homeassistant/binary_sensor/shark2mqtt_DSN_BASIC_clean_tank_empty/config": {
+      "payload": "",
+      "retain": true
+    },
+    "homeassistant/binary_sensor/shark2mqtt_DSN_BASIC_dirty_tank_full/config": {
+      "payload": "",
+      "retain": true
+    },
+    "homeassistant/binary_sensor/shark2mqtt_DSN_BASIC_error/config": {
+      "payload": {
+        "availability_topic": "shark2mqtt/DSN_BASIC/available",
+        "device": {
+          "identifiers": [
+            "shark2mqtt_DSN_BASIC"
+          ],
+          "manufacturer": "SharkNinja",
+          "model": "RV2001",
+          "name": "Rodimus",
+          "sw_version": ""
+        },
+        "device_class": "problem",
+        "name": "Error",
+        "object_id": "rodimus_error",
+        "payload_available": "online",
+        "payload_not_available": "offline",
+        "payload_off": false,
+        "payload_on": true,
+        "state_topic": "shark2mqtt/DSN_BASIC/attributes",
+        "unique_id": "shark2mqtt_DSN_BASIC_error",
+        "value_template": "{{ value_json.error_code != 0 }}"
+      },
+      "retain": true
+    },
+    "homeassistant/binary_sensor/shark2mqtt_DSN_BASIC_evacuating/config": {
+      "payload": {
+        "availability_topic": "shark2mqtt/DSN_BASIC/available",
+        "device": {
+          "identifiers": [
+            "shark2mqtt_DSN_BASIC"
+          ],
+          "manufacturer": "SharkNinja",
+          "model": "RV2001",
+          "name": "Rodimus",
+          "sw_version": ""
+        },
+        "device_class": "running",
+        "name": "Emptying Bin",
+        "object_id": "rodimus_evacuating",
+        "payload_available": "online",
+        "payload_not_available": "offline",
+        "payload_off": false,
+        "payload_on": true,
+        "state_topic": "shark2mqtt/DSN_BASIC/attributes",
+        "unique_id": "shark2mqtt_DSN_BASIC_evacuating",
+        "value_template": "{{ value_json.is_evacuating }}"
+      },
+      "retain": true
+    },
+    "homeassistant/binary_sensor/shark2mqtt_DSN_BASIC_recommend_randr/config": {
+      "payload": {
+        "availability_topic": "shark2mqtt/DSN_BASIC/available",
+        "device": {
+          "identifiers": [
+            "shark2mqtt_DSN_BASIC"
+          ],
+          "manufacturer": "SharkNinja",
+          "model": "RV2001",
+          "name": "Rodimus",
+          "sw_version": ""
+        },
+        "device_class": "problem",
+        "entity_category": "diagnostic",
+        "name": "Recommend Rest And Recharge",
+        "object_id": "rodimus_recommend_randr",
+        "payload_available": "online",
+        "payload_not_available": "offline",
+        "payload_off": false,
+        "payload_on": true,
+        "state_topic": "shark2mqtt/DSN_BASIC/attributes",
+        "unique_id": "shark2mqtt_DSN_BASIC_recommend_randr",
+        "value_template": "{{ value_json.recommend_rest_and_recharge }}"
+      },
+      "retain": true
+    },
+    "homeassistant/binary_sensor/shark2mqtt_DSN_BASIC_replace_battery/config": {
+      "payload": {
+        "availability_topic": "shark2mqtt/DSN_BASIC/available",
+        "device": {
+          "identifiers": [
+            "shark2mqtt_DSN_BASIC"
+          ],
+          "manufacturer": "SharkNinja",
+          "model": "RV2001",
+          "name": "Rodimus",
+          "sw_version": ""
+        },
+        "device_class": "problem",
+        "entity_category": "diagnostic",
+        "name": "Replace Battery",
+        "object_id": "rodimus_replace_battery",
+        "payload_available": "online",
+        "payload_not_available": "offline",
+        "payload_off": false,
+        "payload_on": true,
+        "state_topic": "shark2mqtt/DSN_BASIC/attributes",
+        "unique_id": "shark2mqtt_DSN_BASIC_replace_battery",
+        "value_template": "{{ value_json.replace_battery }}"
+      },
+      "retain": true
+    },
+    "homeassistant/binary_sensor/shark2mqtt_DSN_BASIC_warning/config": {
+      "payload": {
+        "availability_topic": "shark2mqtt/DSN_BASIC/available",
+        "device": {
+          "identifiers": [
+            "shark2mqtt_DSN_BASIC"
+          ],
+          "manufacturer": "SharkNinja",
+          "model": "RV2001",
+          "name": "Rodimus",
+          "sw_version": ""
+        },
+        "device_class": "problem",
+        "entity_category": "diagnostic",
+        "name": "Warning",
+        "object_id": "rodimus_warning",
+        "payload_available": "online",
+        "payload_not_available": "offline",
+        "payload_off": false,
+        "payload_on": true,
+        "state_topic": "shark2mqtt/DSN_BASIC/attributes",
+        "unique_id": "shark2mqtt_DSN_BASIC_warning",
+        "value_template": "{{ value_json.warning_code != 0 }}"
+      },
+      "retain": true
+    },
+    "homeassistant/binary_sensor/shark2mqtt_SND_TEST_charging/config": {
+      "payload": {
+        "availability_topic": "shark2mqtt/SND_TEST/available",
+        "device": {
+          "identifiers": [
+            "shark2mqtt_SND_TEST"
+          ],
+          "manufacturer": "SharkNinja",
+          "model": "UR2850ZEUS",
+          "name": "SharkVac",
+          "sw_version": ""
+        },
+        "device_class": "battery_charging",
+        "name": "Charging",
+        "object_id": "sharkvac_charging",
+        "payload_available": "online",
+        "payload_not_available": "offline",
+        "payload_off": false,
+        "payload_on": true,
+        "state_topic": "shark2mqtt/SND_TEST/attributes",
+        "unique_id": "shark2mqtt_SND_TEST_charging",
+        "value_template": "{{ value_json.is_charging }}"
+      },
+      "retain": true
+    },
+    "homeassistant/binary_sensor/shark2mqtt_SND_TEST_clean_tank_empty/config": {
+      "payload": "",
+      "retain": true
+    },
+    "homeassistant/binary_sensor/shark2mqtt_SND_TEST_dirty_tank_full/config": {
+      "payload": "",
+      "retain": true
+    },
+    "homeassistant/binary_sensor/shark2mqtt_SND_TEST_error/config": {
+      "payload": {
+        "availability_topic": "shark2mqtt/SND_TEST/available",
+        "device": {
+          "identifiers": [
+            "shark2mqtt_SND_TEST"
+          ],
+          "manufacturer": "SharkNinja",
+          "model": "UR2850ZEUS",
+          "name": "SharkVac",
+          "sw_version": ""
+        },
+        "device_class": "problem",
+        "name": "Error",
+        "object_id": "sharkvac_error",
+        "payload_available": "online",
+        "payload_not_available": "offline",
+        "payload_off": false,
+        "payload_on": true,
+        "state_topic": "shark2mqtt/SND_TEST/attributes",
+        "unique_id": "shark2mqtt_SND_TEST_error",
+        "value_template": "{{ value_json.error_code != 0 }}"
+      },
+      "retain": true
+    },
+    "homeassistant/binary_sensor/shark2mqtt_SND_TEST_evacuating/config": {
+      "payload": {
+        "availability_topic": "shark2mqtt/SND_TEST/available",
+        "device": {
+          "identifiers": [
+            "shark2mqtt_SND_TEST"
+          ],
+          "manufacturer": "SharkNinja",
+          "model": "UR2850ZEUS",
+          "name": "SharkVac",
+          "sw_version": ""
+        },
+        "device_class": "running",
+        "name": "Emptying Bin",
+        "object_id": "sharkvac_evacuating",
+        "payload_available": "online",
+        "payload_not_available": "offline",
+        "payload_off": false,
+        "payload_on": true,
+        "state_topic": "shark2mqtt/SND_TEST/attributes",
+        "unique_id": "shark2mqtt_SND_TEST_evacuating",
+        "value_template": "{{ value_json.is_evacuating }}"
+      },
+      "retain": true
+    },
+    "homeassistant/binary_sensor/shark2mqtt_SND_TEST_job_active/config": {
+      "payload": {
+        "availability_topic": "shark2mqtt/SND_TEST/available",
+        "device": {
+          "identifiers": [
+            "shark2mqtt_SND_TEST"
+          ],
+          "manufacturer": "SharkNinja",
+          "model": "UR2850ZEUS",
+          "name": "SharkVac",
+          "sw_version": ""
+        },
+        "device_class": "running",
+        "entity_category": "diagnostic",
+        "name": "Job Active",
+        "object_id": "sharkvac_job_active",
+        "payload_available": "online",
+        "payload_not_available": "offline",
+        "payload_off": false,
+        "payload_on": true,
+        "state_topic": "shark2mqtt/SND_TEST/attributes",
+        "unique_id": "shark2mqtt_SND_TEST_job_active",
+        "value_template": "{{ value_json.job_active }}"
+      },
+      "retain": true
+    },
+    "homeassistant/binary_sensor/shark2mqtt_SND_TEST_recommend_randr/config": {
+      "payload": {
+        "availability_topic": "shark2mqtt/SND_TEST/available",
+        "device": {
+          "identifiers": [
+            "shark2mqtt_SND_TEST"
+          ],
+          "manufacturer": "SharkNinja",
+          "model": "UR2850ZEUS",
+          "name": "SharkVac",
+          "sw_version": ""
+        },
+        "device_class": "problem",
+        "entity_category": "diagnostic",
+        "name": "Recommend Rest And Recharge",
+        "object_id": "sharkvac_recommend_randr",
+        "payload_available": "online",
+        "payload_not_available": "offline",
+        "payload_off": false,
+        "payload_on": true,
+        "state_topic": "shark2mqtt/SND_TEST/attributes",
+        "unique_id": "shark2mqtt_SND_TEST_recommend_randr",
+        "value_template": "{{ value_json.recommend_rest_and_recharge }}"
+      },
+      "retain": true
+    },
+    "homeassistant/binary_sensor/shark2mqtt_SND_TEST_replace_battery/config": {
+      "payload": {
+        "availability_topic": "shark2mqtt/SND_TEST/available",
+        "device": {
+          "identifiers": [
+            "shark2mqtt_SND_TEST"
+          ],
+          "manufacturer": "SharkNinja",
+          "model": "UR2850ZEUS",
+          "name": "SharkVac",
+          "sw_version": ""
+        },
+        "device_class": "problem",
+        "entity_category": "diagnostic",
+        "name": "Replace Battery",
+        "object_id": "sharkvac_replace_battery",
+        "payload_available": "online",
+        "payload_not_available": "offline",
+        "payload_off": false,
+        "payload_on": true,
+        "state_topic": "shark2mqtt/SND_TEST/attributes",
+        "unique_id": "shark2mqtt_SND_TEST_replace_battery",
+        "value_template": "{{ value_json.replace_battery }}"
+      },
+      "retain": true
+    },
+    "homeassistant/binary_sensor/shark2mqtt_SND_TEST_warning/config": {
+      "payload": {
+        "availability_topic": "shark2mqtt/SND_TEST/available",
+        "device": {
+          "identifiers": [
+            "shark2mqtt_SND_TEST"
+          ],
+          "manufacturer": "SharkNinja",
+          "model": "UR2850ZEUS",
+          "name": "SharkVac",
+          "sw_version": ""
+        },
+        "device_class": "problem",
+        "entity_category": "diagnostic",
+        "name": "Warning",
+        "object_id": "sharkvac_warning",
+        "payload_available": "online",
+        "payload_not_available": "offline",
+        "payload_off": false,
+        "payload_on": true,
+        "state_topic": "shark2mqtt/SND_TEST/attributes",
+        "unique_id": "shark2mqtt_SND_TEST_warning",
+        "value_template": "{{ value_json.warning_code != 0 }}"
+      },
+      "retain": true
+    },
+    "homeassistant/button/shark2mqtt_DSN_BASIC_clean_den/config": {
+      "payload": {
+        "availability_topic": "shark2mqtt/DSN_BASIC/available",
+        "command_topic": "shark2mqtt/DSN_BASIC/clean_room",
+        "device": {
+          "identifiers": [
+            "shark2mqtt_DSN_BASIC"
+          ],
+          "manufacturer": "SharkNinja",
+          "model": "RV2001",
+          "name": "Rodimus",
+          "sw_version": ""
+        },
+        "icon": "mdi:robot-vacuum",
+        "name": "Clean Den",
+        "object_id": "rodimus_clean_den",
+        "payload_available": "online",
+        "payload_not_available": "offline",
+        "payload_press": "{\"room\": \"Den\"}",
+        "unique_id": "shark2mqtt_DSN_BASIC_clean_den"
+      },
+      "retain": true
+    },
+    "homeassistant/button/shark2mqtt_DSN_BASIC_clean_kitchen/config": {
+      "payload": {
+        "availability_topic": "shark2mqtt/DSN_BASIC/available",
+        "command_topic": "shark2mqtt/DSN_BASIC/clean_room",
+        "device": {
+          "identifiers": [
+            "shark2mqtt_DSN_BASIC"
+          ],
+          "manufacturer": "SharkNinja",
+          "model": "RV2001",
+          "name": "Rodimus",
+          "sw_version": ""
+        },
+        "icon": "mdi:robot-vacuum",
+        "name": "Clean Kitchen",
+        "object_id": "rodimus_clean_kitchen",
+        "payload_available": "online",
+        "payload_not_available": "offline",
+        "payload_press": "{\"room\": \"Kitchen\"}",
+        "unique_id": "shark2mqtt_DSN_BASIC_clean_kitchen"
+      },
+      "retain": true
+    },
+    "homeassistant/button/shark2mqtt_DSN_BASIC_clean_living_room/config": {
+      "payload": {
+        "availability_topic": "shark2mqtt/DSN_BASIC/available",
+        "command_topic": "shark2mqtt/DSN_BASIC/clean_room",
+        "device": {
+          "identifiers": [
+            "shark2mqtt_DSN_BASIC"
+          ],
+          "manufacturer": "SharkNinja",
+          "model": "RV2001",
+          "name": "Rodimus",
+          "sw_version": ""
+        },
+        "icon": "mdi:robot-vacuum",
+        "name": "Clean Living Room",
+        "object_id": "rodimus_clean_living_room",
+        "payload_available": "online",
+        "payload_not_available": "offline",
+        "payload_press": "{\"room\": \"Living Room\"}",
+        "unique_id": "shark2mqtt_DSN_BASIC_clean_living_room"
+      },
+      "retain": true
+    },
+    "homeassistant/button/shark2mqtt_DSN_BASIC_deep/config": {
+      "payload": "",
+      "retain": true
+    },
+    "homeassistant/button/shark2mqtt_SND_TEST_clean_room_a/config": {
+      "payload": {
+        "availability_topic": "shark2mqtt/SND_TEST/available",
+        "command_topic": "shark2mqtt/SND_TEST/clean_room",
+        "device": {
+          "identifiers": [
+            "shark2mqtt_SND_TEST"
+          ],
+          "manufacturer": "SharkNinja",
+          "model": "UR2850ZEUS",
+          "name": "SharkVac",
+          "sw_version": ""
+        },
+        "icon": "mdi:robot-vacuum",
+        "name": "Clean ROOM_A",
+        "object_id": "sharkvac_clean_room_a",
+        "payload_available": "online",
+        "payload_not_available": "offline",
+        "payload_press": "{\"room\": \"ROOM_A\"}",
+        "unique_id": "shark2mqtt_SND_TEST_clean_room_a"
+      },
+      "retain": true
+    },
+    "homeassistant/button/shark2mqtt_SND_TEST_clean_room_b/config": {
+      "payload": {
+        "availability_topic": "shark2mqtt/SND_TEST/available",
+        "command_topic": "shark2mqtt/SND_TEST/clean_room",
+        "device": {
+          "identifiers": [
+            "shark2mqtt_SND_TEST"
+          ],
+          "manufacturer": "SharkNinja",
+          "model": "UR2850ZEUS",
+          "name": "SharkVac",
+          "sw_version": ""
+        },
+        "icon": "mdi:robot-vacuum",
+        "name": "Clean ROOM_B",
+        "object_id": "sharkvac_clean_room_b",
+        "payload_available": "online",
+        "payload_not_available": "offline",
+        "payload_press": "{\"room\": \"ROOM_B\"}",
+        "unique_id": "shark2mqtt_SND_TEST_clean_room_b"
+      },
+      "retain": true
+    },
+    "homeassistant/button/shark2mqtt_SND_TEST_clean_room_c/config": {
+      "payload": {
+        "availability_topic": "shark2mqtt/SND_TEST/available",
+        "command_topic": "shark2mqtt/SND_TEST/clean_room",
+        "device": {
+          "identifiers": [
+            "shark2mqtt_SND_TEST"
+          ],
+          "manufacturer": "SharkNinja",
+          "model": "UR2850ZEUS",
+          "name": "SharkVac",
+          "sw_version": ""
+        },
+        "icon": "mdi:robot-vacuum",
+        "name": "Clean ROOM_C",
+        "object_id": "sharkvac_clean_room_c",
+        "payload_available": "online",
+        "payload_not_available": "offline",
+        "payload_press": "{\"room\": \"ROOM_C\"}",
+        "unique_id": "shark2mqtt_SND_TEST_clean_room_c"
+      },
+      "retain": true
+    },
+    "homeassistant/button/shark2mqtt_SND_TEST_clean_room_d/config": {
+      "payload": {
+        "availability_topic": "shark2mqtt/SND_TEST/available",
+        "command_topic": "shark2mqtt/SND_TEST/clean_room",
+        "device": {
+          "identifiers": [
+            "shark2mqtt_SND_TEST"
+          ],
+          "manufacturer": "SharkNinja",
+          "model": "UR2850ZEUS",
+          "name": "SharkVac",
+          "sw_version": ""
+        },
+        "icon": "mdi:robot-vacuum",
+        "name": "Clean ROOM_D",
+        "object_id": "sharkvac_clean_room_d",
+        "payload_available": "online",
+        "payload_not_available": "offline",
+        "payload_press": "{\"room\": \"ROOM_D\"}",
+        "unique_id": "shark2mqtt_SND_TEST_clean_room_d"
+      },
+      "retain": true
+    },
+    "homeassistant/button/shark2mqtt_SND_TEST_deep/config": {
+      "payload": "",
+      "retain": true
+    },
+    "homeassistant/device_automation/shark2mqtt_DSN_BASIC_error_trigger/config": {
+      "payload": {
+        "automation_type": "trigger",
+        "device": {
+          "identifiers": [
+            "shark2mqtt_DSN_BASIC"
+          ],
+          "manufacturer": "SharkNinja",
+          "model": "RV2001",
+          "name": "Rodimus",
+          "sw_version": ""
+        },
+        "subtype": "error",
+        "topic": "shark2mqtt/DSN_BASIC/error_event",
+        "type": "action"
+      },
+      "retain": true
+    },
+    "homeassistant/device_automation/shark2mqtt_SND_TEST_error_trigger/config": {
+      "payload": {
+        "automation_type": "trigger",
+        "device": {
+          "identifiers": [
+            "shark2mqtt_SND_TEST"
+          ],
+          "manufacturer": "SharkNinja",
+          "model": "UR2850ZEUS",
+          "name": "SharkVac",
+          "sw_version": ""
+        },
+        "subtype": "error",
+        "topic": "shark2mqtt/SND_TEST/error_event",
+        "type": "action"
+      },
+      "retain": true
+    },
+    "homeassistant/image/shark2mqtt_DSN_BASIC_map/config": {
+      "payload": {
+        "content_type": "image/svg+xml",
+        "device": {
+          "identifiers": [
+            "shark2mqtt_DSN_BASIC"
+          ],
+          "manufacturer": "SharkNinja",
+          "model": "RV2001",
+          "name": "Rodimus",
+          "sw_version": ""
+        },
+        "icon": "mdi:floor-plan",
+        "image_topic": "shark2mqtt/DSN_BASIC/map",
+        "name": "Floor plan",
+        "object_id": "rodimus_floor_plan",
+        "unique_id": "shark2mqtt_DSN_BASIC_map"
+      },
+      "retain": true
+    },
+    "homeassistant/image/shark2mqtt_SND_TEST_map/config": {
+      "payload": {
+        "content_type": "image/svg+xml",
+        "device": {
+          "identifiers": [
+            "shark2mqtt_SND_TEST"
+          ],
+          "manufacturer": "SharkNinja",
+          "model": "UR2850ZEUS",
+          "name": "SharkVac",
+          "sw_version": ""
+        },
+        "icon": "mdi:floor-plan",
+        "image_topic": "shark2mqtt/SND_TEST/map",
+        "name": "Floor plan",
+        "object_id": "sharkvac_floor_plan",
+        "unique_id": "shark2mqtt_SND_TEST_map"
+      },
+      "retain": true
+    },
+    "homeassistant/select/shark2mqtt_DSN_BASIC_clean_mode/config": {
+      "payload": {
+        "availability_topic": "shark2mqtt/DSN_BASIC/available",
+        "command_topic": "shark2mqtt/DSN_BASIC/clean_mode",
+        "device": {
+          "identifiers": [
+            "shark2mqtt_DSN_BASIC"
+          ],
+          "manufacturer": "SharkNinja",
+          "model": "RV2001",
+          "name": "Rodimus",
+          "sw_version": ""
+        },
+        "icon": "mdi:broom",
+        "name": "Clean Mode",
+        "object_id": "rodimus_clean_mode",
+        "options": [
+          "Normal",
+          "Matrix"
+        ],
+        "payload_available": "online",
+        "payload_not_available": "offline",
+        "state_topic": "shark2mqtt/DSN_BASIC/clean_mode/state",
+        "unique_id": "shark2mqtt_DSN_BASIC_clean_mode"
+      },
+      "retain": true
+    },
+    "homeassistant/select/shark2mqtt_DSN_BASIC_water_flow/config": {
+      "payload": "",
+      "retain": true
+    },
+    "homeassistant/select/shark2mqtt_SND_TEST_clean_mode/config": {
+      "payload": {
+        "availability_topic": "shark2mqtt/SND_TEST/available",
+        "command_topic": "shark2mqtt/SND_TEST/clean_mode",
+        "device": {
+          "identifiers": [
+            "shark2mqtt_SND_TEST"
+          ],
+          "manufacturer": "SharkNinja",
+          "model": "UR2850ZEUS",
+          "name": "SharkVac",
+          "sw_version": ""
+        },
+        "icon": "mdi:broom",
+        "name": "Clean Mode",
+        "object_id": "sharkvac_clean_mode",
+        "options": [
+          "Normal",
+          "Matrix"
+        ],
+        "payload_available": "online",
+        "payload_not_available": "offline",
+        "state_topic": "shark2mqtt/SND_TEST/clean_mode/state",
+        "unique_id": "shark2mqtt_SND_TEST_clean_mode"
+      },
+      "retain": true
+    },
+    "homeassistant/select/shark2mqtt_SND_TEST_water_flow/config": {
+      "payload": {
+        "availability_topic": "shark2mqtt/SND_TEST/available",
+        "command_topic": "shark2mqtt/SND_TEST/set_water_flow",
+        "device": {
+          "identifiers": [
+            "shark2mqtt_SND_TEST"
+          ],
+          "manufacturer": "SharkNinja",
+          "model": "UR2850ZEUS",
+          "name": "SharkVac",
+          "sw_version": ""
+        },
+        "icon": "mdi:water-percent",
+        "name": "Water Flow Level",
+        "object_id": "sharkvac_water_flow",
+        "options": [
+          "eco",
+          "normal",
+          "max"
+        ],
+        "payload_available": "online",
+        "payload_not_available": "offline",
+        "state_topic": "shark2mqtt/SND_TEST/attributes",
+        "unique_id": "shark2mqtt_SND_TEST_water_flow",
+        "value_template": "{{ value_json.water_flow }}"
+      },
+      "retain": true
+    },
+    "homeassistant/sensor/shark2mqtt_DSN_BASIC_battery/config": {
+      "payload": {
+        "availability_topic": "shark2mqtt/DSN_BASIC/available",
+        "device": {
+          "identifiers": [
+            "shark2mqtt_DSN_BASIC"
+          ],
+          "manufacturer": "SharkNinja",
+          "model": "RV2001",
+          "name": "Rodimus",
+          "sw_version": ""
+        },
+        "device_class": "battery",
+        "name": "Battery",
+        "object_id": "rodimus_battery",
+        "payload_available": "online",
+        "payload_not_available": "offline",
+        "state_class": "measurement",
+        "state_topic": "shark2mqtt/DSN_BASIC/attributes",
+        "unique_id": "shark2mqtt_DSN_BASIC_battery",
+        "unit_of_measurement": "%",
+        "value_template": "{{ value_json.battery_level }}"
+      },
+      "retain": true
+    },
+    "homeassistant/sensor/shark2mqtt_DSN_BASIC_dock_error/config": {
+      "payload": {
+        "availability_topic": "shark2mqtt/DSN_BASIC/available",
+        "device": {
+          "identifiers": [
+            "shark2mqtt_DSN_BASIC"
+          ],
+          "manufacturer": "SharkNinja",
+          "model": "RV2001",
+          "name": "Rodimus",
+          "sw_version": ""
+        },
+        "entity_category": "diagnostic",
+        "icon": "mdi:home-alert-outline",
+        "name": "Dock Error Code",
+        "object_id": "rodimus_dock_error",
+        "payload_available": "online",
+        "payload_not_available": "offline",
+        "state_topic": "shark2mqtt/DSN_BASIC/attributes",
+        "unique_id": "shark2mqtt_DSN_BASIC_dock_error",
+        "value_template": "{{ value_json.dock_error_code }}"
+      },
+      "retain": true
+    },
+    "homeassistant/sensor/shark2mqtt_DSN_BASIC_error_text/config": {
+      "payload": {
+        "availability_topic": "shark2mqtt/DSN_BASIC/available",
+        "device": {
+          "identifiers": [
+            "shark2mqtt_DSN_BASIC"
+          ],
+          "manufacturer": "SharkNinja",
+          "model": "RV2001",
+          "name": "Rodimus",
+          "sw_version": ""
+        },
+        "entity_category": "diagnostic",
+        "icon": "mdi:alert-circle-outline",
+        "name": "Error Status",
+        "object_id": "rodimus_error_text",
+        "payload_available": "online",
+        "payload_not_available": "offline",
+        "state_topic": "shark2mqtt/DSN_BASIC/attributes",
+        "unique_id": "shark2mqtt_DSN_BASIC_error_text",
+        "value_template": "{{ value_json.error_text }}"
+      },
+      "retain": true
+    },
+    "homeassistant/sensor/shark2mqtt_DSN_BASIC_rssi/config": {
+      "payload": {
+        "availability_topic": "shark2mqtt/DSN_BASIC/available",
+        "device": {
+          "identifiers": [
+            "shark2mqtt_DSN_BASIC"
+          ],
+          "manufacturer": "SharkNinja",
+          "model": "RV2001",
+          "name": "Rodimus",
+          "sw_version": ""
+        },
+        "device_class": "signal_strength",
+        "entity_category": "diagnostic",
+        "name": "WiFi Signal",
+        "object_id": "rodimus_rssi",
+        "payload_available": "online",
+        "payload_not_available": "offline",
+        "state_class": "measurement",
+        "state_topic": "shark2mqtt/DSN_BASIC/attributes",
+        "unique_id": "shark2mqtt_DSN_BASIC_rssi",
+        "unit_of_measurement": "dBm",
+        "value_template": "{{ value_json.rssi }}"
+      },
+      "retain": true
+    },
+    "homeassistant/sensor/shark2mqtt_DSN_BASIC_runtime/config": {
+      "payload": {
+        "availability_topic": "shark2mqtt/DSN_BASIC/available",
+        "device": {
+          "identifiers": [
+            "shark2mqtt_DSN_BASIC"
+          ],
+          "manufacturer": "SharkNinja",
+          "model": "RV2001",
+          "name": "Rodimus",
+          "sw_version": ""
+        },
+        "entity_category": "diagnostic",
+        "icon": "mdi:history",
+        "name": "Total Runtime",
+        "object_id": "rodimus_runtime",
+        "payload_available": "online",
+        "payload_not_available": "offline",
+        "state_topic": "shark2mqtt/DSN_BASIC/attributes",
+        "unique_id": "shark2mqtt_DSN_BASIC_runtime",
+        "value_template": "{{ value_json.run_time_cumulative }}"
+      },
+      "retain": true
+    },
+    "homeassistant/sensor/shark2mqtt_SND_TEST_battery/config": {
+      "payload": {
+        "availability_topic": "shark2mqtt/SND_TEST/available",
+        "device": {
+          "identifiers": [
+            "shark2mqtt_SND_TEST"
+          ],
+          "manufacturer": "SharkNinja",
+          "model": "UR2850ZEUS",
+          "name": "SharkVac",
+          "sw_version": ""
+        },
+        "device_class": "battery",
+        "name": "Battery",
+        "object_id": "sharkvac_battery",
+        "payload_available": "online",
+        "payload_not_available": "offline",
+        "state_class": "measurement",
+        "state_topic": "shark2mqtt/SND_TEST/attributes",
+        "unique_id": "shark2mqtt_SND_TEST_battery",
+        "unit_of_measurement": "%",
+        "value_template": "{{ value_json.battery_level }}"
+      },
+      "retain": true
+    },
+    "homeassistant/sensor/shark2mqtt_SND_TEST_dock_error/config": {
+      "payload": {
+        "availability_topic": "shark2mqtt/SND_TEST/available",
+        "device": {
+          "identifiers": [
+            "shark2mqtt_SND_TEST"
+          ],
+          "manufacturer": "SharkNinja",
+          "model": "UR2850ZEUS",
+          "name": "SharkVac",
+          "sw_version": ""
+        },
+        "entity_category": "diagnostic",
+        "icon": "mdi:home-alert-outline",
+        "name": "Dock Error Code",
+        "object_id": "sharkvac_dock_error",
+        "payload_available": "online",
+        "payload_not_available": "offline",
+        "state_topic": "shark2mqtt/SND_TEST/attributes",
+        "unique_id": "shark2mqtt_SND_TEST_dock_error",
+        "value_template": "{{ value_json.dock_error_code }}"
+      },
+      "retain": true
+    },
+    "homeassistant/sensor/shark2mqtt_SND_TEST_error_text/config": {
+      "payload": {
+        "availability_topic": "shark2mqtt/SND_TEST/available",
+        "device": {
+          "identifiers": [
+            "shark2mqtt_SND_TEST"
+          ],
+          "manufacturer": "SharkNinja",
+          "model": "UR2850ZEUS",
+          "name": "SharkVac",
+          "sw_version": ""
+        },
+        "entity_category": "diagnostic",
+        "icon": "mdi:alert-circle-outline",
+        "name": "Error Status",
+        "object_id": "sharkvac_error_text",
+        "payload_available": "online",
+        "payload_not_available": "offline",
+        "state_topic": "shark2mqtt/SND_TEST/attributes",
+        "unique_id": "shark2mqtt_SND_TEST_error_text",
+        "value_template": "{{ value_json.error_text }}"
+      },
+      "retain": true
+    },
+    "homeassistant/sensor/shark2mqtt_SND_TEST_rssi/config": {
+      "payload": {
+        "availability_topic": "shark2mqtt/SND_TEST/available",
+        "device": {
+          "identifiers": [
+            "shark2mqtt_SND_TEST"
+          ],
+          "manufacturer": "SharkNinja",
+          "model": "UR2850ZEUS",
+          "name": "SharkVac",
+          "sw_version": ""
+        },
+        "device_class": "signal_strength",
+        "entity_category": "diagnostic",
+        "name": "WiFi Signal",
+        "object_id": "sharkvac_rssi",
+        "payload_available": "online",
+        "payload_not_available": "offline",
+        "state_class": "measurement",
+        "state_topic": "shark2mqtt/SND_TEST/attributes",
+        "unique_id": "shark2mqtt_SND_TEST_rssi",
+        "unit_of_measurement": "dBm",
+        "value_template": "{{ value_json.rssi }}"
+      },
+      "retain": true
+    },
+    "homeassistant/sensor/shark2mqtt_SND_TEST_runtime/config": {
+      "payload": {
+        "availability_topic": "shark2mqtt/SND_TEST/available",
+        "device": {
+          "identifiers": [
+            "shark2mqtt_SND_TEST"
+          ],
+          "manufacturer": "SharkNinja",
+          "model": "UR2850ZEUS",
+          "name": "SharkVac",
+          "sw_version": ""
+        },
+        "entity_category": "diagnostic",
+        "icon": "mdi:history",
+        "name": "Total Runtime",
+        "object_id": "sharkvac_runtime",
+        "payload_available": "online",
+        "payload_not_available": "offline",
+        "state_topic": "shark2mqtt/SND_TEST/attributes",
+        "unique_id": "shark2mqtt_SND_TEST_runtime",
+        "value_template": "{{ value_json.run_time_cumulative }}"
+      },
+      "retain": true
+    },
+    "homeassistant/sensor/shark2mqtt_SND_TEST_sys_st/config": {
+      "payload": {
+        "availability_topic": "shark2mqtt/SND_TEST/available",
+        "device": {
+          "identifiers": [
+            "shark2mqtt_SND_TEST"
+          ],
+          "manufacturer": "SharkNinja",
+          "model": "UR2850ZEUS",
+          "name": "SharkVac",
+          "sw_version": ""
+        },
+        "entity_category": "diagnostic",
+        "icon": "mdi:state-machine",
+        "name": "System Status Code",
+        "object_id": "sharkvac_sys_st",
+        "payload_available": "online",
+        "payload_not_available": "offline",
+        "state_topic": "shark2mqtt/SND_TEST/attributes",
+        "unique_id": "shark2mqtt_SND_TEST_sys_st",
+        "value_template": "{{ value_json.sys_st }}"
+      },
+      "retain": true
+    },
+    "homeassistant/vacuum/shark2mqtt_DSN_BASIC/config": {
+      "payload": {
+        "availability_topic": "shark2mqtt/DSN_BASIC/available",
+        "command_topic": "shark2mqtt/DSN_BASIC/command",
+        "device": {
+          "identifiers": [
+            "shark2mqtt_DSN_BASIC"
+          ],
+          "manufacturer": "SharkNinja",
+          "model": "RV2001",
+          "name": "Rodimus",
+          "sw_version": ""
+        },
+        "fan_speed_list": [
+          "eco",
+          "normal",
+          "max"
+        ],
+        "json_attributes_topic": "shark2mqtt/DSN_BASIC/attributes",
+        "name": null,
+        "object_id": "rodimus",
+        "payload_available": "online",
+        "payload_not_available": "offline",
+        "send_command_topic": "shark2mqtt/DSN_BASIC/send_command",
+        "set_fan_speed_topic": "shark2mqtt/DSN_BASIC/set_fan_speed",
+        "state_topic": "shark2mqtt/DSN_BASIC/state",
+        "supported_features": [
+          "start",
+          "stop",
+          "pause",
+          "return_home",
+          "locate",
+          "fan_speed",
+          "status",
+          "send_command"
+        ],
+        "unique_id": "shark2mqtt_DSN_BASIC",
+        "value_template": "{{ value_json.state }}"
+      },
+      "retain": true
+    },
+    "homeassistant/vacuum/shark2mqtt_SND_TEST/config": {
+      "payload": {
+        "availability_topic": "shark2mqtt/SND_TEST/available",
+        "command_topic": "shark2mqtt/SND_TEST/command",
+        "device": {
+          "identifiers": [
+            "shark2mqtt_SND_TEST"
+          ],
+          "manufacturer": "SharkNinja",
+          "model": "UR2850ZEUS",
+          "name": "SharkVac",
+          "sw_version": ""
+        },
+        "fan_speed_list": [
+          "eco",
+          "normal",
+          "max"
+        ],
+        "json_attributes_topic": "shark2mqtt/SND_TEST/attributes",
+        "name": null,
+        "object_id": "sharkvac",
+        "payload_available": "online",
+        "payload_not_available": "offline",
+        "send_command_topic": "shark2mqtt/SND_TEST/send_command",
+        "set_fan_speed_topic": "shark2mqtt/SND_TEST/set_fan_speed",
+        "state_topic": "shark2mqtt/SND_TEST/state",
+        "supported_features": [
+          "start",
+          "stop",
+          "pause",
+          "return_home",
+          "locate",
+          "fan_speed",
+          "status",
+          "send_command"
+        ],
+        "unique_id": "shark2mqtt_SND_TEST",
+        "value_template": "{{ value_json.state }}"
+      },
+      "retain": true
+    }
+  },
+  "state_topics": [
+    [
+      "shark2mqtt/DSN_BASIC/attributes",
+      true
+    ],
+    [
+      "shark2mqtt/DSN_BASIC/available",
+      true
+    ],
+    [
+      "shark2mqtt/DSN_BASIC/clean_mode/state",
+      true
+    ],
+    [
+      "shark2mqtt/DSN_BASIC/map",
+      true
+    ],
+    [
+      "shark2mqtt/DSN_BASIC/state",
+      true
+    ],
+    [
+      "shark2mqtt/SND_TEST/attributes",
+      true
+    ],
+    [
+      "shark2mqtt/SND_TEST/available",
+      true
+    ],
+    [
+      "shark2mqtt/SND_TEST/clean_mode/state",
+      true
+    ],
+    [
+      "shark2mqtt/SND_TEST/map",
+      true
+    ],
+    [
+      "shark2mqtt/SND_TEST/state",
+      true
+    ],
+    [
+      "shark2mqtt/status",
+      true
+    ]
+  ]
+}

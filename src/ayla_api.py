@@ -292,6 +292,9 @@ class AylaApi:
         if not self._access_token and self._auth.ayla_access_token:
             self._access_token = self._auth.ayla_access_token
             self._refresh_token = self._auth.ayla_refresh_token
+            # Reuse the saved expiry so a restart doesn't refresh a token
+            # that is still good.
+            self._token_expiry = self._auth.ayla_token_expiry
 
         if self.token_expiring_soon:
             try:
@@ -305,7 +308,9 @@ class AylaApi:
                 except SharkAuthError:
                     # Stale Auth0 id_token — force refresh and retry
                     logger.warning("Ayla sign-in 401, forcing Auth0 refresh")
-                    id_token = await self._auth.ensure_authenticated(force_refresh=True)
+                    id_token = await self._auth.ensure_authenticated(
+                        force_refresh=True, stale_token=id_token,
+                    )
                     await self.sign_in(id_token)
 
     @property
