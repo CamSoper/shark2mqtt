@@ -144,8 +144,7 @@ class TestImageLayout:
 
         root = chromium_launch_kwargs(False, "/x/chrome", sandbox=False)
         assert "--no-sandbox" in root["args"] and root["chromium_sandbox"] is False
-        src = (ROOT / "src" / "shark_auth.py").read_text()
-        assert "os.geteuid() != 0" in src, "the sandbox is only tried when not root"
+        # tests/test_sandbox.py checks that root never tries the sandbox.
 
     def test_publish_workflow_tags_and_platforms(self):
         wf = (ROOT / ".github" / "workflows" / "docker-publish.yml").read_text()

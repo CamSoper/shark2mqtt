@@ -93,6 +93,8 @@ def chromium_launch_kwargs(
 
 
 class SharkAuth:
+    # Set once Chromium's sandbox has failed to start in this process.
+    _sandbox_failed = False
     """Manages Auth0 authentication lifecycle."""
 
     def __init__(self, config: Settings) -> None:
@@ -372,18 +374,21 @@ class SharkAuth:
             # Chromium's sandbox can't run as root, and the HA add-on runs us
             # as root, so there it stays off. As any other user, try it
             # first and fall back if the container can't support it (SHK-22).
-            sandbox = os.geteuid() != 0
+            # Most Docker setups can't run it (seccomp blocks user
+            # namespaces), so a failure is remembered for this process.
+            sandbox = os.geteuid() != 0 and not SharkAuth._sandbox_failed
             try:
                 browser = await p.chromium.launch(
                     **chromium_launch_kwargs(headless, chromium_path, sandbox),
                 )
-            except Exception:
+            except Exception as exc:
                 if not sandbox:
                     raise
-                logger.warning(
-                    "Chromium couldn't start with its sandbox in this container; "
-                    "starting it without",
-                    exc_info=logger.isEnabledFor(logging.DEBUG),
+                SharkAuth._sandbox_failed = True
+                logger.info(
+                    "Chromium didn't start with its sandbox (%s); starting it "
+                    "without. Normal in most containers.",
+                    str(exc).splitlines()[0][:200] if str(exc) else type(exc).__name__,
                 )
                 browser = await p.chromium.launch(
                     **chromium_launch_kwargs(headless, chromium_path, False),

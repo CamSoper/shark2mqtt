@@ -62,7 +62,7 @@ jobs:
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=semver,pattern={{major}}
-            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/') }}
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/') && !contains(github.ref_name, '-') }}
 
       - name: Build and push
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
@@ -72,10 +72,11 @@ jobs:
           push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          # Only releases write the cache: PR caches are scoped to the PR
-          # and nothing else can read them.
-          cache-to: ${{ github.event_name != 'pull_request' && 'type=gha,mode=max' || '' }}
+          # Actions caches are scoped to the ref that wrote them, so a
+          # release tag can never read one. Only PRs use it, where a second
+          # push to the same PR gets the layers back.
+          cache-from: ${{ github.event_name == 'pull_request' && 'type=gha' || '' }}
+          cache-to: ${{ github.event_name == 'pull_request' && 'type=gha,mode=max' || '' }}
 
   # Points Cam's homelab at the new image. No stored Pulumi token: the job
   # trades its GitHub OIDC token for a short-lived Pulumi one, and Pulumi
@@ -88,6 +89,16 @@ jobs:
     permissions:
       id-token: write
     steps:
+      # Before any token exists: only a plain X.Y.Z release deploys.
+      - name: Check the tag
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if ! [[ "$REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Refusing to deploy unexpected tag: $REF_NAME" >&2
+            exit 1
+          fi
+
       - name: Get a short-lived Pulumi token
         uses: pulumi/auth-actions@273044cc19e63ea565285da8edd4e059126a0bdb # v2.1.2
         with:
@@ -98,16 +109,14 @@ jobs:
 
       - name: Install Pulumi ESC
         uses: pulumi/esc-action@197ccaa42ab49560ce838a3010eb8345ce086896 # v1.6.0
+        with:
+          version: 0.26.0  # the CLI itself; bump by hand (Dependabot can't)
 
       - name: Update image tag in ESC
         env:
           REF_NAME: ${{ github.ref_name }}
         run: |
           version="${REF_NAME#v}"
-          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "Refusing to deploy unexpected tag: $REF_NAME" >&2
-            exit 1
-          fi
           esc env set home-lab-iac/main pulumiConfig.shark2mqttImageTag "$version"
 
       - name: Trigger deployment

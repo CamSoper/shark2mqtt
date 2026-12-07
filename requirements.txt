@@ -1,4 +1,5 @@
-# What ships in the image. Pinned exactly; Dependabot proposes updates.
+# What ships in the image. Direct dependencies are pinned exactly (their own
+# dependencies aren't); Dependabot proposes updates.
 # patchright pins the Chromium build used for the Shark login.
 aiohttp==3.14.5
 aiomqtt==2.5.1

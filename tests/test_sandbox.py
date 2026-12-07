@@ -23,11 +23,14 @@ def test_headless_has_no_executable_override():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("euid,expected", [
-    (1000, [True, False]),  # non-root: sandbox first, then the fallback
-    (0, [False]),           # root (the add-on): never tries the sandbox
+@pytest.mark.parametrize("euid,always_fail,expected", [
+    (1000, False, [True, False]),  # non-root: sandbox first, then the fallback
+    (0, False, [False]),           # root (the add-on): never tries the sandbox
+    (0, True, [False]),            # root failure: raised, no second attempt
 ])
-async def test_launch_falls_back_without_sandbox(monkeypatch, tmp_path, euid, expected):
+async def test_launch_falls_back_without_sandbox(
+    monkeypatch, tmp_path, euid, always_fail, expected,
+):
     import patchright.async_api as pw
 
     from src.config import Settings
@@ -40,7 +43,7 @@ async def test_launch_falls_back_without_sandbox(monkeypatch, tmp_path, euid, ex
 
     async def launch(**kw):
         tried.append(kw["chromium_sandbox"])
-        if kw["chromium_sandbox"]:
+        if kw["chromium_sandbox"] or always_fail:
             raise RuntimeError("No usable sandbox!")
         return browser
 
@@ -49,6 +52,7 @@ async def test_launch_falls_back_without_sandbox(monkeypatch, tmp_path, euid, ex
         yield MagicMock(chromium=MagicMock(launch=launch))
 
     monkeypatch.setattr(pw, "async_playwright", fake_playwright)
+    monkeypatch.setattr(SharkAuth, "_sandbox_failed", False)
     monkeypatch.setattr("os.geteuid", lambda: euid)
     monkeypatch.delenv("DISPLAY", raising=False)
     auth = SharkAuth(Settings(_env_file=None, shark_username="u", shark_password="p",
@@ -58,4 +62,12 @@ async def test_launch_falls_back_without_sandbox(monkeypatch, tmp_path, euid, ex
     with pytest.raises(Exception):
         await auth._browser_authenticate()
     assert tried == expected
-    browser.close.assert_awaited()
+    if always_fail:
+        browser.close.assert_not_awaited()
+    else:
+        browser.close.assert_awaited()
+        # Remembered: the next login doesn't try the sandbox again.
+        tried.clear()
+        with pytest.raises(Exception):
+            await auth._browser_authenticate()
+        assert tried == [False]
