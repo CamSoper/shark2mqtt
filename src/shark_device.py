@@ -110,7 +110,13 @@ class SharkVacuum:
             "product_name": metadata.get("deviceName", "Shark Robot"),
             "model": registry.get("Device_Model_Number", "Unknown"),
             "oem_model": registry.get("Device_Serial_Num", ""),
-            "connection_status": "Online" if connectivity.get("connected") else "Offline",
+            # Only an explicit connected=false counts as offline: if skegox
+            # ever omits the flag, robots must not all go unavailable.
+            "connection_status": (
+                "Offline"
+                if isinstance(connectivity, dict) and connectivity.get("connected", True) is False
+                else "Online"
+            ),
         }
         vac = cls(compat)
 
@@ -609,6 +615,9 @@ class SharkVacuum:
             # STOP is 0, which is falsy, so compare against None explicitly.
             "operating_mode": self.operating_mode.name if self.operating_mode is not None else "unknown",
             "is_docked": self.is_docked,
+            # The cloud's connectivity flag (two offline polls in a row make
+            # the entities unavailable).
+            "cloud_online": self.is_online,
             "firmware_version": self.firmware_version,
             "model_number": self.model_number,
             "is_evacuating": self.is_evacuating,

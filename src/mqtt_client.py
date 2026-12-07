@@ -21,6 +21,25 @@ logger = logging.getLogger(__name__)
 # HA discovery prefix (standard)
 HA_DISCOVERY_PREFIX = "homeassistant"
 
+VALID_CLEAN_MODES = ("Normal", "Matrix", "Wet", "Dry")
+OFFLINE_POLLS_TO_UNAVAILABLE = 2
+
+
+def room_id_slug(room: str, taken: set[str]) -> str:
+    """The unique_id/object_id part for a room's Clean button.
+
+    The first room to claim a slug keeps exactly the ID it always had
+    (dashboards depend on them), including the empty slug the first
+    non-Latin room used to get. Any later room whose name slugs to nothing
+    (Cyrillic, Chinese, ...) or to a slug already taken gets a short stable
+    hash instead, so every room gets its own button (SHK-14).
+    """
+    slug = re.sub(r"[^a-z0-9]+", "_", room.lower()).strip("_")
+    if slug not in taken:
+        return slug
+    digest = hashlib.sha256(room.encode("utf-8")).hexdigest()[:8]
+    return f"{slug}_{digest}" if slug else f"room_{digest}"
+
 
 class MqttClient:
     """Async MQTT client for shark2mqtt."""
@@ -37,6 +56,16 @@ class MqttClient:
         self._published_rooms: dict[str, set[str]] = {}  # device_id -> room slugs
         self._discovery_sigs: dict[str, str] = {}  # device_id -> last published signature
         self._map_sigs: dict[str, str] = {}  # device_id -> hash of last published floor plan
+        # Set ~1 s after the command listener subscribes, by which time the
+        # broker has replayed retained clean_mode/state values. Discovery
+        # waits for it so a restart restores the user's Clean Mode instead
+        # of overwriting it with the default (SHK-24).
+        self._listening = False
+        self._retained_ready = asyncio.Event()
+        # Consecutive polls each robot has been cloud-offline or unfetchable.
+        self._offline_polls: dict[str, int] = {}
+        # True once connected for real (not in unit tests that never connect).
+        self._expect_listener = False
 
     async def __aenter__(self) -> MqttClient:
         will = aiomqtt.Will(
@@ -56,6 +85,9 @@ class MqttClient:
         # retained configs (no persistence), so publish everything again.
         self._discovery_sigs.clear()
         self._map_sigs.clear()
+        self._listening = False
+        self._retained_ready = asyncio.Event()
+        self._expect_listener = True
         await self._client.__aenter__()
         # Announce online
         await self._publish(f"{self._prefix}/status", {"state": "online"}, retain=True)
@@ -72,6 +104,35 @@ class MqttClient:
             self._client = None
             with contextlib.suppress(aiomqtt.MqttError):
                 await client.__aexit__(*args)
+
+    def _availability(self, dsn: str) -> dict[str, Any]:
+        """Availability for every entity: the robot AND the bridge itself.
+
+        With only the per-robot topic, a crashed or stopped bridge left
+        entities "available" with stale state forever, because the LWT goes
+        to <prefix>/status, which no entity watched (SHK-4). Both must be
+        online now. The status payload is JSON; anything but "offline"
+        (e.g. auth_error) counts as the bridge being up, since auth trouble
+        already marks the robots themselves offline.
+        """
+        return {
+            "availability": [
+                {
+                    "topic": f"{self._prefix}/{dsn}/available",
+                    "payload_available": "online",
+                    "payload_not_available": "offline",
+                },
+                {
+                    "topic": f"{self._prefix}/status",
+                    "value_template": (
+                        "{{ 'offline' if value_json.state == 'offline' else 'online' }}"
+                    ),
+                    "payload_available": "online",
+                    "payload_not_available": "offline",
+                },
+            ],
+            "availability_mode": "all",
+        }
 
     async def _publish(self, topic: str, payload: Any, retain: bool = False) -> None:
         assert self._client is not None
@@ -153,9 +214,7 @@ class MqttClient:
                     "start", "stop", "pause", "return_home",
                     "locate", "fan_speed", "status", "send_command",
                 ],
-                "availability_topic": f"{self._prefix}/{dsn}/available",
-                "payload_available": "online",
-                "payload_not_available": "offline",
+                **self._availability(dsn),
                 "value_template": "{{ value_json.state }}",
                 "device": device.device_info,
             },
@@ -177,9 +236,7 @@ class MqttClient:
                     "value_template": "{{ value_json.water_flow }}",
                     "options": ["eco", "normal", "max"],
                     "icon": "mdi:water-percent",
-                    "availability_topic": f"{self._prefix}/{dsn}/available",
-                    "payload_available": "online",
-                    "payload_not_available": "offline",
+                    **self._availability(dsn),
                     "device": device.device_info,
                 },
                 retain=True,
@@ -206,9 +263,7 @@ class MqttClient:
                 "unit_of_measurement": "%",
                 "device_class": "battery",
                 "state_class": "measurement",
-                "availability_topic": f"{self._prefix}/{dsn}/available",
-                "payload_available": "online",
-                "payload_not_available": "offline",
+                **self._availability(dsn),
                 "device": device.device_info,
             },
             retain=True,
@@ -227,9 +282,7 @@ class MqttClient:
                 "device_class": "signal_strength",
                 "state_class": "measurement",
                 "entity_category": "diagnostic",
-                "availability_topic": f"{self._prefix}/{dsn}/available",
-                "payload_available": "online",
-                "payload_not_available": "offline",
+                **self._availability(dsn),
                 "device": device.device_info,
             },
             retain=True,
@@ -247,9 +300,7 @@ class MqttClient:
                 "payload_on": True,
                 "payload_off": False,
                 "device_class": "battery_charging",
-                "availability_topic": f"{self._prefix}/{dsn}/available",
-                "payload_available": "online",
-                "payload_not_available": "offline",
+                **self._availability(dsn),
                 "device": device.device_info,
             },
             retain=True,
@@ -267,9 +318,7 @@ class MqttClient:
                 "payload_on": True,
                 "payload_off": False,
                 "device_class": "problem",
-                "availability_topic": f"{self._prefix}/{dsn}/available",
-                "payload_available": "online",
-                "payload_not_available": "offline",
+                **self._availability(dsn),
                 "device": device.device_info,
             },
             retain=True,
@@ -286,9 +335,7 @@ class MqttClient:
                 "value_template": "{{ value_json.error_text }}",
                 "entity_category": "diagnostic",
                 "icon": "mdi:alert-circle-outline",
-                "availability_topic": f"{self._prefix}/{dsn}/available",
-                "payload_available": "online",
-                "payload_not_available": "offline",
+                **self._availability(dsn),
                 "device": device.device_info,
             },
             retain=True,
@@ -306,9 +353,7 @@ class MqttClient:
                 "payload_on": True,
                 "payload_off": False,
                 "device_class": "running",
-                "availability_topic": f"{self._prefix}/{dsn}/available",
-                "payload_available": "online",
-                "payload_not_available": "offline",
+                **self._availability(dsn),
                 "device": device.device_info,
             },
             retain=True,
@@ -327,9 +372,7 @@ class MqttClient:
                 "payload_off": False,
                 "device_class": "problem",
                 "entity_category": "diagnostic",
-                "availability_topic": f"{self._prefix}/{dsn}/available",
-                "payload_available": "online",
-                "payload_not_available": "offline",
+                **self._availability(dsn),
                 "device": device.device_info,
             },
             retain=True,
@@ -346,9 +389,7 @@ class MqttClient:
                 "value_template": "{{ value_json.dock_error_code }}",
                 "entity_category": "diagnostic",
                 "icon": "mdi:home-alert-outline",
-                "availability_topic": f"{self._prefix}/{dsn}/available",
-                "payload_available": "online",
-                "payload_not_available": "offline",
+                **self._availability(dsn),
                 "device": device.device_info,
             },
             retain=True,
@@ -375,9 +416,7 @@ class MqttClient:
                         "payload_off": False,
                         "device_class": "problem",
                         "icon": icon,
-                        "availability_topic": f"{self._prefix}/{dsn}/available",
-                        "payload_available": "online",
-                        "payload_not_available": "offline",
+                        **self._availability(dsn),
                         "device": device.device_info,
                     },
                     retain=True,
@@ -396,9 +435,7 @@ class MqttClient:
                 "value_template": "{{ value_json.run_time_cumulative }}",
                 "entity_category": "diagnostic",
                 "icon": "mdi:history",
-                "availability_topic": f"{self._prefix}/{dsn}/available",
-                "payload_available": "online",
-                "payload_not_available": "offline",
+                **self._availability(dsn),
                 "device": device.device_info,
             },
             retain=True,
@@ -417,9 +454,7 @@ class MqttClient:
                 "payload_off": False,
                 "device_class": "problem",
                 "entity_category": "diagnostic",
-                "availability_topic": f"{self._prefix}/{dsn}/available",
-                "payload_available": "online",
-                "payload_not_available": "offline",
+                **self._availability(dsn),
                 "device": device.device_info,
             },
             retain=True,
@@ -437,9 +472,7 @@ class MqttClient:
                 "payload_off": False,
                 "device_class": "problem",
                 "entity_category": "diagnostic",
-                "availability_topic": f"{self._prefix}/{dsn}/available",
-                "payload_available": "online",
-                "payload_not_available": "offline",
+                **self._availability(dsn),
                 "device": device.device_info,
             },
             retain=True,
@@ -458,9 +491,7 @@ class MqttClient:
                     "value_template": "{{ value_json.sys_st }}",
                     "entity_category": "diagnostic",
                     "icon": "mdi:state-machine",
-                    "availability_topic": f"{self._prefix}/{dsn}/available",
-                    "payload_available": "online",
-                    "payload_not_available": "offline",
+                    **self._availability(dsn),
                     "device": device.device_info,
                 },
                 retain=True,
@@ -481,9 +512,7 @@ class MqttClient:
                     "payload_off": False,
                     "device_class": "running",
                     "entity_category": "diagnostic",
-                    "availability_topic": f"{self._prefix}/{dsn}/available",
-                    "payload_available": "online",
-                    "payload_not_available": "offline",
+                    **self._availability(dsn),
                     "device": device.device_info,
                 },
                 retain=True,
@@ -506,7 +535,7 @@ class MqttClient:
         current_room_slugs: set[str] = set()
         if device.rooms:
             for room in device.rooms:
-                room_slug = re.sub(r"[^a-z0-9]+", "_", room.lower()).strip("_")
+                room_slug = room_id_slug(room, current_room_slugs)
                 current_room_slugs.add(room_slug)
                 await self._publish(
                     f"{HA_DISCOVERY_PREFIX}/button/{uid}_clean_{room_slug}/config",
@@ -517,9 +546,7 @@ class MqttClient:
                         "command_topic": f"{self._prefix}/{dsn}/clean_room",
                         "payload_press": json.dumps({"room": room}),
                         "icon": "mdi:robot-vacuum",
-                        "availability_topic": f"{self._prefix}/{dsn}/available",
-                        "payload_available": "online",
-                        "payload_not_available": "offline",
+                        **self._availability(dsn),
                         "device": device.device_info,
                     },
                     retain=True,
@@ -546,9 +573,7 @@ class MqttClient:
                     "state_topic": f"{self._prefix}/{dsn}/clean_mode/state",
                     "options": options,
                     "icon": "mdi:broom",
-                    "availability_topic": f"{self._prefix}/{dsn}/available",
-                    "payload_available": "online",
-                    "payload_not_available": "offline",
+                    **self._availability(dsn),
                     "device": device.device_info,
                 },
                 retain=True,
@@ -566,9 +591,7 @@ class MqttClient:
                         "command_topic": f"{self._prefix}/{dsn}/send_command",
                         "payload_press": "vacuum_and_mop",
                         "icon": "mdi:water-pump",
-                        "availability_topic": f"{self._prefix}/{dsn}/available",
-                        "payload_available": "online",
-                        "payload_not_available": "offline",
+                        **self._availability(dsn),
                         "device": device.device_info,
                     },
                     retain=True,
@@ -579,7 +602,11 @@ class MqttClient:
                     "", retain=True,
                 )
 
-            # Publish current clean mode state
+            # Publish current clean mode state, restored from the retained
+            # value if there is one.
+            if dsn not in self._clean_modes and self._expect_listener:
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(self._retained_ready.wait(), timeout=3)
             mode = self._clean_modes.get(dsn, default_mode)
             if mode not in options:
                 mode = default_mode
@@ -612,7 +639,16 @@ class MqttClient:
         error is detected (error_code transitions from 0 to non-zero).
         """
         dsn = device.dsn
-        available = "online"
+        # The cloud's own connectivity flag (SHK-9). Two polls in a row,
+        # so a single blip doesn't flap every entity to unavailable.
+        if device.is_online:
+            self._offline_polls.pop(dsn, None)
+        else:
+            self._offline_polls[dsn] = self._offline_polls.get(dsn, 0) + 1
+        available = (
+            "offline" if self._offline_polls.get(dsn, 0) >= OFFLINE_POLLS_TO_UNAVAILABLE
+            else "online"
+        )
 
         state_payload = device.to_state_payload()
         # When docked, the device reports eco — use the user's last-set speed instead
@@ -647,6 +683,18 @@ class MqttClient:
                     device.product_name, device.error_text, device.error_code,
                 )
 
+    async def publish_unreachable(self, devices: list[SharkVacuum]) -> None:
+        """A robot couldn't be fetched this poll: unavailable only on the
+        second miss in a row, like a cloud-offline robot, so one timeout
+        doesn't flap every entity."""
+        down = []
+        for device in devices:
+            n = self._offline_polls.get(device.dsn, 0) + 1
+            self._offline_polls[device.dsn] = n
+            if n >= OFFLINE_POLLS_TO_UNAVAILABLE:
+                down.append(device)
+        await self.publish_unavailable(down)
+
     async def publish_unavailable(self, devices: list[SharkVacuum]) -> None:
         """Mark all devices as unavailable."""
         for device in devices:
@@ -678,6 +726,10 @@ class MqttClient:
         await self._client.subscribe(f"{self._prefix}/+/send_command")
         await self._client.subscribe(f"{self._prefix}/+/clean_room")
         await self._client.subscribe(f"{self._prefix}/+/clean_mode")
+        # Our own retained Clean Mode state, to restore it after a restart.
+        await self._client.subscribe(f"{self._prefix}/+/clean_mode/state")
+        self._listening = True
+        asyncio.get_running_loop().call_later(1.0, self._retained_ready.set)
 
         async for message in self._client.messages:
             # Everything per message is inside the try: one malformed or
@@ -693,6 +745,14 @@ class MqttClient:
                 device_id = self._extract_dsn(topic)
 
                 if not device_id:
+                    continue
+
+                if topic.endswith("/clean_mode/state"):
+                    # Restore only; a value set this session wins.
+                    mode = payload.strip()
+                    if device_id not in self._clean_modes and mode in VALID_CLEAN_MODES:
+                        self._clean_modes[device_id] = mode
+                        logger.debug("Restored clean mode %s for %s", mode, device_id)
                     continue
 
                 if device_id not in devices:
@@ -725,8 +785,7 @@ class MqttClient:
                     )
                 elif topic.endswith("/clean_mode"):
                     mode = payload.strip()
-                    valid_modes = ("Normal", "Matrix", "Wet", "Dry")
-                    if mode in valid_modes:
+                    if mode in VALID_CLEAN_MODES:
                         self._clean_modes[device_id] = mode
                         await self._publish(
                             f"{self._prefix}/{device_id}/clean_mode/state",
@@ -904,8 +963,15 @@ class MqttClient:
             await handler.send_command(device_id, command)
 
     def _extract_dsn(self, topic: str) -> str | None:
-        """Extract DSN from topic like 'shark2mqtt/{dsn}/command'."""
-        parts = topic.split("/")
-        if len(parts) >= 3 and parts[0] == self._prefix:
-            return parts[1]
+        """Extract DSN from topic like '<prefix>/{dsn}/command'.
+
+        Matches on the whole prefix string, so a prefix with '/' in it
+        (e.g. 'home/shark') works too (SHK-13).
+        """
+        head = f"{self._prefix}/"
+        if not topic.startswith(head):
+            return None
+        parts = topic[len(head):].split("/")
+        if len(parts) >= 2 and parts[0]:
+            return parts[0]
         return None

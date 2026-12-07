@@ -19,9 +19,8 @@ from tenacity import (
     wait_exponential,
 )
 
+from .commands import command_property, level_value
 from .const import (
-    POWER_MODE_BY_NAME,
-    PROP_SET_FIND_DEVICE,
     PROP_SET_FLOW_MODE,
     PROP_SET_OPERATING_MODE,
     PROP_SET_POWER_MODE,
@@ -194,6 +193,7 @@ class AylaApi:
 
     def __init__(self, config: Settings, auth: SharkAuth) -> None:
         self._region: RegionConfig = REGIONS[config.shark_region]
+        self._pause_operating_mode = int(getattr(config, "pause_operating_mode", 1))
         self._auth = auth
         self._access_token: str | None = None
         self._refresh_token: str | None = None
@@ -568,27 +568,18 @@ class AylaApi:
 
     # --- Commands ---
 
-    _COMMAND_MAP: dict[str, tuple[str, int]] = {
-        "start": (PROP_SET_OPERATING_MODE, OperatingMode.START),
-        "stop": (PROP_SET_OPERATING_MODE, OperatingMode.STOP),
-        "pause": (PROP_SET_OPERATING_MODE, OperatingMode.PAUSE),
-        "return_to_base": (PROP_SET_OPERATING_MODE, OperatingMode.RETURN),
-        "locate": (PROP_SET_FIND_DEVICE, 1),
-        "vacuum_and_mop": (PROP_SET_OPERATING_MODE, OperatingMode.VACUUM_AND_MOP),
-    }
-
     async def send_command(self, dsn: str, command: str) -> None:
         """Send a command to the vacuum via Ayla property datapoint."""
-        entry = self._COMMAND_MAP.get(command)
+        entry = command_property(command, self._pause_operating_mode)
         if not entry:
             logger.warning("Unknown command: %s", command)
             return
         prop_name, value = entry
-        await self.set_device_property(dsn, prop_name, value)
+        await self.set_device_property(dsn, f"SET_{prop_name}", value)
 
     async def set_fan_speed(self, dsn: str, speed: str) -> None:
         """Set fan speed via Ayla property datapoint."""
-        mode = POWER_MODE_BY_NAME.get(speed)
+        mode = level_value(speed)
         if mode is None:
             logger.warning("Unknown fan speed: %s", speed)
             return
@@ -600,7 +591,7 @@ class AylaApi:
         Same 0/1/2 scale as Power_Mode; only applies to vac+mop combo
         models with Flow_Mode in their shadow.
         """
-        mode = POWER_MODE_BY_NAME.get(level)
+        mode = level_value(level)
         if mode is None:
             logger.warning("Unknown water flow level: %s", level)
             return

@@ -6,6 +6,7 @@ import argparse
 import asyncio
 import logging
 import signal
+import time
 
 from typing import Any
 
@@ -101,7 +102,7 @@ class AylaPrefetch:
         self.attempts = 0
         # Skegox MARD per device, kept across MQTT reconnects so a broker
         # flap doesn't re-download every map.
-        self.skegox_mard: dict[str, MardData] = {}
+        self.skegox_mard: dict[str, tuple[float, MardData]] = {}
 
     async def ensure(self, ayla_api: AylaApi) -> None:
         if self.done:
@@ -291,6 +292,133 @@ def _apply_mop_settings(
         wet_dry_seen.add(device.dsn)
 
 
+# Skegox MARD (room map) is re-fetched this often, so a remap in the Shark
+# app reaches room cleans without a restart (SHK-24).
+SKEGOX_MARD_TTL_SECONDS = 6 * 3600
+
+# HA vacuum states that mean "something is happening right now".
+_ACTIVE_STATES = frozenset({"cleaning", "returning", "paused"})
+
+
+def _wants_fast_poll(device: SharkVacuum) -> bool:
+    """Poll at POLL_INTERVAL_ACTIVE only while the robot is actually busy.
+
+    Not for "anything but docked": an error on the dock, idle off the dock,
+    a cloud-offline robot or a missing Operating_Mode used to keep fast
+    polling on for hours (SHK-7).
+    """
+    if not device.is_online:
+        return False
+    return device.ha_state in _ACTIVE_STATES or bool(device.job_active)
+
+
+def _auth_status(err: SharkAuthError) -> dict[str, str]:
+    """A fixed, safe status payload for an auth failure.
+
+    The raw error text can carry Auth0 response bodies, so the retained
+    status topic gets a category and a canned sentence instead (SHK-24).
+    """
+    from .exc import (
+        SharkAuthDailyLimitError,
+        SharkAuthLockedError,
+        SharkAuthTransientError,
+    )
+
+    msg = str(err)
+    if isinstance(err, SharkAuthDailyLimitError):
+        reason, text = "daily_limit", "Browser login limit reached for today; retrying tomorrow."
+    elif isinstance(err, SharkAuthLockedError):
+        reason, text = "rate_limited", "SharkNinja login is rate-limiting; backing off."
+    elif isinstance(err, SharkAuthTransientError):
+        reason, text = "unavailable", "SharkNinja login is unreachable or failing; retrying later."
+    elif msg.startswith("Auth backoff active"):
+        reason, text = "backoff", "Waiting before the next login attempt after recent failures."
+    elif msg.startswith("Shark login needed"):
+        reason, text = "login_needed", "Shark login needed: supply a fresh token file, then restart."
+    else:
+        reason, text = "failed", "SharkNinja login failed; see the logs."
+    return {"state": "auth_error", "reason": reason, "message": text}
+
+
+async def _process_skegox_device(
+    api: SkegoxApi,
+    mqtt: MqttClient,
+    config: Settings,
+    device: SharkVacuum,
+    devices_map: dict[str, SharkVacuum],
+    skegox_mard_cache: dict[str, tuple[float, MardData]],
+    ayla_mard: dict[str, MardData],
+    ayla_room_data: dict[str, tuple[str, list[str]]],
+    rendered_maps: dict[str, bytes],
+    wet_dry_seen: set[str],
+    prev_errors: dict[str, int],
+    first_poll: bool,
+) -> bool:
+    """Rooms, discovery, map and state for one skegox robot. True if busy."""
+    _apply_mop_settings(device, config, wet_dry_seen)
+
+    # Room source priority (issue #4):
+    # 1. Skegox MARD — authoritative for migrated devices,
+    #    has current floor_id and current AZ_N -> name map.
+    # 2. Ayla MARD — authoritative for pure-Ayla accounts.
+    #    Stale on migrated accounts (frozen at migration).
+    # 3. Ayla Robot_Room_List fallback (shadow-parsed).
+    # 4. Skegox Robot_Room_List (already on device from
+    #    from_skegox, left as-is when nothing else applies).
+    now = time.monotonic()
+    cached = skegox_mard_cache.get(device.dsn)
+    if cached is not None and now - cached[0] < SKEGOX_MARD_TTL_SECONDS:
+        skegox_mard = cached[1]
+    else:
+        skegox_mard = await _fetch_skegox_mard(api, device.dsn, device.product_name)
+        if skegox_mard.rooms:
+            skegox_mard_cache[device.dsn] = (now, skegox_mard)
+        elif cached is not None:
+            # Keep the last good map through a failed or empty refresh.
+            skegox_mard = cached[1]
+    ayla = ayla_mard.get(device.dsn)
+
+    if skegox_mard.rooms:
+        if first_poll:
+            logger.info(
+                "Using Skegox MARD rooms for %s (%s): %s (floor_id=%s)",
+                device.product_name, device.dsn,
+                skegox_mard.rooms, skegox_mard.floor_id,
+            )
+        device.rooms = skegox_mard.rooms
+        device.room_name_map = skegox_mard.name_map
+        if skegox_mard.floor_id:
+            device.floor_id = skegox_mard.floor_id
+    elif ayla and ayla.rooms:
+        if first_poll:
+            logger.info(
+                "Using Ayla MARD rooms for %s (%s): %s (floor_id=%s)",
+                device.product_name, device.dsn, ayla.rooms, ayla.floor_id,
+            )
+        device.rooms = ayla.rooms
+        device.room_name_map = ayla.name_map
+        if ayla.floor_id:
+            device.floor_id = ayla.floor_id
+    elif not device.rooms and device.dsn in ayla_room_data:
+        device.floor_id, device.rooms = ayla_room_data[device.dsn]
+        if first_poll:
+            logger.info(
+                "Using Ayla Robot_Room_List fallback for %s (%s): %s (floor_id=%s)",
+                device.product_name, device.dsn, device.rooms, device.floor_id,
+            )
+
+    devices_map[device.dsn] = device
+    await mqtt.publish_discovery(device)
+    # Floor plan from whichever MARD supplied the rooms.
+    await _publish_floor_plan(
+        mqtt, config, device,
+        skegox_mard if skegox_mard.rooms else ayla, rendered_maps,
+    )
+    await mqtt.publish_state(device, prev_error=prev_errors)
+    prev_errors[device.dsn] = device.error_code
+    return _wants_fast_poll(device)
+
+
 async def poll_loop(
     api: SkegoxApi,
     ayla_api: AylaApi,
@@ -310,16 +438,20 @@ async def poll_loop(
     """
     prev_errors: dict[str, int] = {}
     first_poll = True
-    # Skegox MARD cache — fetched once per session per device. MARD
-    # only changes on room edits/map saves, not per poll, so re-fetching
-    # every cycle would waste API calls and S3 presigned URLs.
-    skegox_mard_cache: dict[str, MardData] = (
+    # Skegox MARD cache: (fetched_at, MARD) per device, refreshed every
+    # SKEGOX_MARD_TTL_SECONDS. MARD only changes on room edits/map saves,
+    # so re-fetching every cycle would waste API calls and S3 URLs.
+    skegox_mard_cache: dict[str, tuple[float, MardData]] = (
         ayla_prefetch.skegox_mard if ayla_prefetch is not None else {}
     )
     # MARD file last rendered per device, so the plan is drawn once per file.
     rendered_maps: dict[str, bytes] = {}
     # Robots that have reported a real CleaningParameters value this session.
     wet_dry_seen: set[str] = set()
+
+    # The bridge publishes "online" on connect; flip back to it after an
+    # auth_error clears (SHK-24).
+    status_ok = True
 
     while True:
         any_active = False
@@ -332,94 +464,91 @@ async def poll_loop(
                 await ayla_prefetch.ensure(ayla_api)
 
             # --- Skegox devices (primary) ---
+            # Each backend, and each robot, fails on its own: a skegox error
+            # must not hide AYLA_MERGE robots, and one robot's failed fetch
+            # must not mark the whole household unavailable (SHK-8).
             skegox_snds: set[str] = set()
-            raw_devices = await api.get_all_devices()
+            skegox_ok = True
+            try:
+                raw_devices = await api.get_all_devices()
+            except SharkAuthError:
+                raise
+            except Exception:
+                logger.warning("Skegox device fetch failed", exc_info=True)
+                skegox_ok = False
+                raw_devices = []
+                await mqtt.publish_unreachable([
+                    d for d in devices_map.values() if d.api_backend != "ayla"
+                ])
+            failed = getattr(api, "last_failed", None)
+            failed = failed if isinstance(failed, set) else set()
+            if failed:
+                skegox_snds |= failed
+                await mqtt.publish_unreachable([
+                    devices_map[d] for d in failed if d in devices_map
+                ])
             for raw in raw_devices:
-                device = SharkVacuum.from_skegox(raw)
-                _apply_mop_settings(device, config, wet_dry_seen)
-
-                # Room source priority (issue #4):
-                # 1. Skegox MARD — authoritative for migrated devices,
-                #    has current floor_id and current AZ_N -> name map.
-                # 2. Ayla MARD — authoritative for pure-Ayla accounts.
-                #    Stale on migrated accounts (frozen at migration).
-                # 3. Ayla Robot_Room_List fallback (shadow-parsed).
-                # 4. Skegox Robot_Room_List (already on device from
-                #    from_skegox, left as-is when nothing else applies).
-                skegox_mard = skegox_mard_cache.get(device.dsn)
-                if skegox_mard is None:
-                    skegox_mard = await _fetch_skegox_mard(
-                        api, device.dsn, device.product_name,
-                    )
-                    # Cache only on success so a transient failure can be
-                    # retried next poll.
-                    if skegox_mard.rooms:
-                        skegox_mard_cache[device.dsn] = skegox_mard
-                ayla = ayla_mard.get(device.dsn)
-
-                if skegox_mard.rooms:
-                    if first_poll:
-                        logger.info(
-                            "Using Skegox MARD rooms for %s (%s): %s "
-                            "(floor_id=%s)",
-                            device.product_name, device.dsn,
-                            skegox_mard.rooms, skegox_mard.floor_id,
-                        )
-                    device.rooms = skegox_mard.rooms
-                    device.room_name_map = skegox_mard.name_map
-                    if skegox_mard.floor_id:
-                        device.floor_id = skegox_mard.floor_id
-                elif ayla and ayla.rooms:
-                    if first_poll:
-                        logger.info(
-                            "Using Ayla MARD rooms for %s (%s): %s "
-                            "(floor_id=%s)",
-                            device.product_name, device.dsn,
-                            ayla.rooms, ayla.floor_id,
-                        )
-                    device.rooms = ayla.rooms
-                    device.room_name_map = ayla.name_map
-                    if ayla.floor_id:
-                        device.floor_id = ayla.floor_id
-                elif not device.rooms and device.dsn in ayla_room_data:
-                    device.floor_id, device.rooms = ayla_room_data[device.dsn]
-                    if first_poll:
-                        logger.info(
-                            "Using Ayla Robot_Room_List fallback for "
-                            "%s (%s): %s (floor_id=%s)",
-                            device.product_name, device.dsn,
-                            device.rooms, device.floor_id,
-                        )
-
+                try:
+                    device = SharkVacuum.from_skegox(raw)
+                except Exception:
+                    logger.warning("Could not parse a skegox device", exc_info=True)
+                    continue
                 skegox_snds.add(device.dsn)
-                devices_map[device.dsn] = device
-                await mqtt.publish_discovery(device)
-                # Floor plan from whichever MARD supplied the rooms.
-                await _publish_floor_plan(
-                    mqtt, config, device,
-                    skegox_mard if skegox_mard.rooms else ayla, rendered_maps,
-                )
-                await mqtt.publish_state(device, prev_error=prev_errors)
-                prev_errors[device.dsn] = device.error_code
-                if device.ha_state != "docked" or device.job_active:
-                    any_active = True
+                try:
+                    if await _process_skegox_device(
+                        api, mqtt, config, device, devices_map, skegox_mard_cache,
+                        ayla_mard, ayla_room_data, rendered_maps, wet_dry_seen,
+                        prev_errors, first_poll,
+                    ):
+                        any_active = True
+                except (SharkAuthError, aiomqtt.MqttError):
+                    raise
+                except Exception:
+                    logger.warning(
+                        "Poll failed for %s (%s)", device.product_name, device.dsn,
+                        exc_info=True,
+                    )
+                    await mqtt.publish_unreachable([devices_map.get(device.dsn, device)])
 
-            # --- Ayla fallback (only when skegox has no devices) ---
-            # If a user reports missing devices, check whether skegox
-            # returned some devices but not all — that would indicate
-            # a mixed migration we don't currently handle.
-            if first_poll:
-                skegox_names = [d.product_name for d in devices_map.values()]
+            # --- Ayla: fallback when skegox has no robots, or AYLA_MERGE ---
+            if first_poll and skegox_ok:
+                skegox_names = [
+                    devices_map[d].product_name for d in skegox_snds if d in devices_map
+                ]
                 logger.info(
                     "Skegox returned %d device(s): %s",
                     len(skegox_snds), skegox_names or "(none)",
                 )
+            known_skegox = {
+                d for d, dev in devices_map.items() if dev.api_backend != "ayla"
+            }
+            if not skegox_ok:
+                # Don't fall back to Ayla on a skegox outage: robots that
+                # migrated keep stale Ayla records. Merge users still get
+                # their Ayla-only robots, filtered against the known ones.
+                skegox_snds |= known_skegox
+            use_ayla = config.ayla_merge or (skegox_ok and not skegox_snds)
             if skegox_snds and not config.ayla_merge:
                 if first_poll:
                     logger.info("Using skegox API, skipping Ayla")
-            else:
+            if use_ayla:
                 try:
                     ayla_devices = await ayla_api.get_devices()
+                except SharkAuthError:
+                    if not skegox_snds:
+                        raise  # Ayla is the only backend: a real auth error
+                    # AYLA_MERGE: Ayla sign-in trouble (its errors are also
+                    # SharkAuthError) mustn't take the skegox robots down.
+                    logger.warning("Ayla auth failed; skegox robots unaffected", exc_info=True)
+                    ayla_devices = None
+                except Exception:
+                    logger.warning("Ayla device fetch failed", exc_info=True)
+                    ayla_devices = None
+                if ayla_devices is None:
+                    await mqtt.publish_unreachable([
+                        d for d in devices_map.values() if d.api_backend == "ayla"
+                    ])
+                if ayla_devices is not None:
                     if skegox_snds:
                         # AYLA_MERGE (issue #46): a half-migrated account
                         # has robots on both backends. Add only the Ayla
@@ -434,25 +563,32 @@ async def poll_loop(
                             len(ayla_devices), ayla_names or "(none)",
                         )
                     for device in ayla_devices:
-                        _apply_mop_settings(device, config, wet_dry_seen)
-                        devices_map[device.dsn] = device
-                        await mqtt.publish_discovery(device)
-                        await mqtt.publish_state(device, prev_error=prev_errors)
-                        prev_errors[device.dsn] = device.error_code
-                        if device.ha_state != "docked" or device.job_active:
-                            any_active = True
-                except aiomqtt.MqttError:
-                    raise
-                except Exception:
-                    logger.warning("Ayla device fetch failed", exc_info=True)
+                        try:
+                            _apply_mop_settings(device, config, wet_dry_seen)
+                            devices_map[device.dsn] = device
+                            await mqtt.publish_discovery(device)
+                            await mqtt.publish_state(device, prev_error=prev_errors)
+                            prev_errors[device.dsn] = device.error_code
+                            if _wants_fast_poll(device):
+                                any_active = True
+                        except aiomqtt.MqttError:
+                            raise
+                        except Exception:
+                            logger.warning(
+                                "Poll failed for Ayla robot %s", device.dsn, exc_info=True,
+                            )
 
+            if not status_ok:
+                await mqtt.publish_status({"state": "online"})
+                status_ok = True
             first_poll = False
 
         except aiomqtt.MqttError:
             raise
         except SharkAuthError as e:
             logger.error("Auth error during poll: %s", e)
-            await mqtt.publish_status({"state": "auth_error", "message": str(e)})
+            await mqtt.publish_status(_auth_status(e))
+            status_ok = False
             await mqtt.publish_unavailable(list(devices_map.values()))
         except Exception:
             logger.exception("Poll cycle failed")
