@@ -398,14 +398,15 @@ async def _process_skegox_device(
     """Rooms, discovery, map and state for one skegox robot. True if busy."""
     _apply_mop_settings(device, config, wet_dry_seen)
 
-    # Room source priority (issue #4):
-    # 1. Skegox MARD — authoritative for migrated devices,
+    # Room source priority (issue #4), first one with rooms wins:
+    # 1. Skegox MARD: authoritative for migrated devices,
     #    has current floor_id and current AZ_N -> name map.
-    # 2. Ayla MARD — authoritative for pure-Ayla accounts.
+    # 2. Ayla MARD: authoritative for pure-Ayla accounts.
     #    Stale on migrated accounts (frozen at migration).
-    # 3. Ayla Robot_Room_List fallback (shadow-parsed).
-    # 4. Skegox Robot_Room_List (already on device from
-    #    from_skegox, left as-is when nothing else applies).
+    # 3. Skegox Robot_Room_List (already on the device from
+    #    from_skegox).
+    # 4. Ayla Robot_Room_List, only when the skegox list is empty
+    #    (rooms set up before the skegox migration).
     now = time.monotonic()
     cached = skegox_mard_cache.get(device.dsn)
     if cached is not None and now - cached[0] < SKEGOX_MARD_TTL_SECONDS:

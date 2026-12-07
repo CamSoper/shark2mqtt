@@ -10,7 +10,7 @@ Standalone Python service bridging SharkNinja robot vacuums to Home Assistant vi
 
 1. **Auth**: Patchright (undetected Playwright fork) launches **headed** Chromium via `xvfb-run` to log into Auth0. Cloudflare Turnstile auto-passes in headed mode (blocks headless). CDP `Network.requestWillBeSent` captures the custom-scheme redirect. Tokens persisted to disk.
 2. **Device API**: REST calls to `stakra.slatra.thor.skegox.com`. Bearer token + API key. Request signatures are required headers but **NOT validated** server-side — random hex strings are accepted.
-3. **Room data**: Preferred from skegox shadow `Robot_Room_List` (format: `FloorID:Room1:Room2:...`), falls back to Ayla `GET_Robot_Room_List` for devices whose skegox room list is empty (rooms configured before skegox migration). Skegox data is checked each poll cycle; Ayla data is fetched once at startup.
+3. **Room data**: First choice is the robot's MARD room-definition file (skegox `MARD` property file, a presigned S3 fetch, re-read every 6 h; else Ayla's `Mobile_App_Room_Definition`, cached by datapoint URL). It carries room outlines, the current floor id and the `AZ_n` -> display-name map that room cleans need, and it also drives the floor-plan image (`map_render.py`). Without a MARD: skegox shadow `Robot_Room_List` (format `FloorID:Room1:Room2:...`), then Ayla `GET_Robot_Room_List` for devices whose skegox list is empty (rooms configured before the skegox migration). Ayla data is fetched once at startup.
 4. **MQTT**: HA autodiscovery for vacuum, battery, RSSI, charging, and error entities. Commands via `vacuum.send_command`.
 
 ## Non-Obvious Implementation Details

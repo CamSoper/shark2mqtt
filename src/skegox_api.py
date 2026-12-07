@@ -11,7 +11,6 @@ import json
 import logging
 import secrets
 import time
-from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
 import aiohttp
@@ -19,7 +18,7 @@ import aiohttp
 from .commands import command_property, level_value
 from .const import REGIONS
 from .http_util import read_capped
-from .exc import AylaApiError, SharkAuthError
+from .exc import SharkAuthError, SkegoxApiError
 
 if TYPE_CHECKING:
     from .config import Settings
@@ -98,11 +97,11 @@ class SkegoxApi:
                 async with session.request(method, url, headers=headers, **kwargs) as retry:
                     if retry.status >= 300:
                         text = await retry.text()
-                        raise AylaApiError(f"Skegox error ({retry.status}): {text}")
+                        raise SkegoxApiError(f"Skegox error ({retry.status}): {text}")
                     return await retry.json()
             if resp.status >= 300:
                 text = await resp.text()
-                raise AylaApiError(f"Skegox error ({resp.status}): {text}")
+                raise SkegoxApiError(f"Skegox error ({resp.status}): {text}")
             return await resp.json()
 
     # --- Device discovery ---
@@ -139,78 +138,6 @@ class SkegoxApi:
                 logger.info("No skegox household for this account; skegox has no robots")
                 self._no_household = True
                 self._no_household_at = time.monotonic()
-
-    async def auto_discover_household(self) -> str | None:
-        """Auto-discover household ID by querying Ayla for a device SND,
-        then probing skegox with common household ID patterns.
-
-        Returns the household ID if found, or None.
-        """
-        # Get a SND from Ayla
-        session = await self._get_session()
-        id_token = self._auth.id_token
-        if not id_token:
-            return None
-
-        try:
-            async with session.post(
-                f"{self._region.ayla_login_url}/api/v1/token_sign_in",
-                json={
-                    "app_id": self._region.ayla_app_id,
-                    "app_secret": self._region.ayla_app_secret,
-                    "token": id_token,
-                },
-            ) as resp:
-                if resp.status >= 300:
-                    return None
-                ayla_data = await resp.json()
-
-            ayla_headers = {"Authorization": f"auth_token {ayla_data['access_token']}"}
-
-            async with session.get(
-                f"{self._region.ayla_device_url}/apiv1/devices.json",
-                headers=ayla_headers,
-            ) as resp:
-                devices = await resp.json()
-
-            # Get SND from first device
-            for d in devices:
-                dev = d.get("device", {})
-                dsn = dev.get("dsn", "")
-                async with session.get(
-                    f"{self._region.ayla_device_url}/apiv1/dsns/{dsn}/properties.json",
-                    headers=ayla_headers,
-                ) as resp:
-                    if resp.status >= 300:
-                        continue
-                    props = await resp.json()
-
-                for p in props:
-                    prop = p.get("property", {})
-                    if prop.get("name") == "GET_Battery_Serial_Num":
-                        bsn = prop.get("value", "")
-                        if "-" in bsn:
-                            snd = bsn.split("-")[-1]
-                            # Now get the household from skegox
-                            # The HAR showed householdsEndUser/{hh}/users/{uid}
-                            # returns items with householdId. But we need hh.
-                            # Try: the household ID format is a ULID.
-                            # We can try to query the device directly on skegox
-                            # using a wildcard... no, API doesn't support that.
-                            #
-                            # Actually: let's just log the SND and tell the user
-                            # to check the Shark app or HAR capture.
-                            logger.info(
-                                "Found device SND: %s (DSN: %s). "
-                                "Household ID must be obtained from the SharkClean app "
-                                "or a network traffic capture.",
-                                snd, dsn,
-                            )
-                            return None
-
-        except Exception:
-            logger.debug("Auto-discover failed", exc_info=True)
-        return None
 
     async def list_devices(self, max_age: float = 0) -> list[dict[str, Any]]:
         """List all devices for the user.

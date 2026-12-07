@@ -8,6 +8,7 @@ import hashlib
 import json
 import logging
 import re
+import ssl
 from typing import TYPE_CHECKING, Any
 
 import aiomqtt
@@ -31,6 +32,18 @@ MAX_ROOMS_PER_CLEAN = 32
 MAX_ROOM_NAME_LEN = 64
 VALID_API_MODES = ("UserRoom", "UltraClean")
 VALID_CLEAN_TYPES = ("dry", "wet")
+
+
+def mqtt_tls_context(config: Any) -> ssl.SSLContext | None:
+    """The TLS context for the broker, or None for plain MQTT (the default)."""
+    ca = getattr(config, "mqtt_ca_cert", None) or None
+    if not (getattr(config, "mqtt_tls", False) or ca):
+        return None
+    ctx = ssl.create_default_context(cafile=ca)
+    if getattr(config, "mqtt_tls_insecure", False):
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+    return ctx
 
 
 def _room_list(value: Any) -> list[str] | None:
@@ -115,12 +128,15 @@ class MqttClient:
             qos=1,
             retain=True,
         )
+        tls = mqtt_tls_context(self._config)
         self._client = aiomqtt.Client(
             hostname=self._config.mqtt_host,
             port=self._config.mqtt_port,
             username=self._config.mqtt_username,
             password=self._config.mqtt_password,
             will=will,
+            tls_context=tls,
+            tls_insecure=bool(tls) and self._config.mqtt_tls_insecure or None,
         )
         # A reconnect gets a fresh broker session, which may have lost the
         # retained configs (no persistence), so publish everything again.

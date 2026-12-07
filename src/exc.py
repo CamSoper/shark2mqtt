@@ -23,3 +23,8 @@ class SharkAuthTransientError(SharkAuthError):
 
 class AylaApiError(Exception):
     """Ayla API request failure."""
+
+
+class SkegoxApiError(AylaApiError):
+    """Skegox API request failure. Subclasses AylaApiError so code that
+    catches that keeps catching both."""
