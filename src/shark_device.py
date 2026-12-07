@@ -609,6 +609,9 @@ class SharkVacuum:
             # STOP is 0, which is falsy, so compare against None explicitly.
             "operating_mode": self.operating_mode.name if self.operating_mode is not None else "unknown",
             "is_docked": self.is_docked,
+            # The cloud's connectivity flag (two offline polls in a row make
+            # the entities unavailable).
+            "cloud_online": self.is_online,
             "firmware_version": self.firmware_version,
             "model_number": self.model_number,
             "is_evacuating": self.is_evacuating,

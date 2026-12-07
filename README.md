@@ -72,7 +72,7 @@ volumes:
 | `MQTT_PASSWORD` | No | | MQTT broker password |
 | `MQTT_PREFIX` | No | `shark2mqtt` | MQTT topic prefix |
 | `POLL_INTERVAL` | No | `300` | Polling interval in seconds |
-| `POLL_INTERVAL_ACTIVE` | No | `20` | Polling interval while cleaning |
+| `POLL_INTERVAL_ACTIVE` | No | `20` | Polling interval while a robot is cleaning, returning, paused or on a job (online robots only) |
 | `PAUSE_OPERATING_MODE` | No | `1` | `Operating_Mode` value sent for pause: `1` or `0`. Some models ignore `1`; `0` is also "stop" on many models, so test it first |
 | `BROWSER_LOGIN` | No | `true` | Set `false` to never launch the automated browser login. A missing or expired token then logs a "Shark login needed" error instead (see [Authentication](#authentication)) |
 | `TOKEN_DIR` | No | `/data` | Directory for persisted auth tokens |
@@ -205,6 +205,10 @@ Each vacuum is automatically discovered by Home Assistant with the following ent
 | `binary_sensor.<name>_job_active` | Binary Sensor | Diagnostic: on while a clean job exists, including while paused (models that report `AreasToClean_V3` only) |
 
 Room buttons and the clean mode select appear automatically when room data is available from the Shark cloud. The water flow select appears on models that report `MopPlateAttached`, and the Wet/Dry clean mode plus Deep button on models that report a real `CleaningParameters` value. That's auto-detection from shadow fields, and it isn't perfect: some vacuum-only models (a UR2360EEUS, for one) carry mop fields too. If a robot gets mop controls it can't use, or misses ones it should have, list it in `NO_MOP_ROBOTS` or `MOP_ROBOTS`.
+
+Every entity goes unavailable when either the robot or shark2mqtt itself is down: entities watch both `shark2mqtt/<id>/available` and the bridge's `shark2mqtt/status` (which the broker sets to `offline` if shark2mqtt dies). A robot also goes unavailable when the Shark cloud reports it offline for two polls in a row; the vacuum's `cloud_online` attribute shows that flag. Room buttons for names that don't slug to Latin characters (Cyrillic, Chinese, ...) get a short hash in their ID, so each room gets its own button.
+
+`shark2mqtt/status` is retained JSON: `{"state": "online"}`, `{"state": "offline"}`, or `{"state": "auth_error", "reason": ..., "message": ...}`, where `reason` is one of `backoff`, `rate_limited`, `unavailable`, `daily_limit`, `login_needed` or `failed`. It returns to `online` once a poll succeeds again.
 
 The tank sensors appear only on robots whose shadow reports `DockSensorData` (bases that wash the mop and refill the robot). The base only updates them while the robot is docked, so expect a change to show up at the next poll after the robot returns.
 

@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any
 
 import aiohttp
 
+from .commands import command_property, level_value
 from .const import REGIONS
 from .exc import AylaApiError, SharkAuthError
 
@@ -38,6 +39,8 @@ class SkegoxApi:
         self._session: aiohttp.ClientSession | None = None
         self._household_id: str | None = None
         self._user_id: str | None = None
+        self._no_household = False
+        self.last_failed: set[str] = set()
 
     async def _get_session(self) -> aiohttp.ClientSession:
         if self._session is None or self._session.closed:
@@ -119,9 +122,11 @@ class SkegoxApi:
                 self._household_id = households[0]
                 logger.info("Discovered household ID: %s", self._household_id)
             else:
-                raise SharkAuthError(
-                    "No households found for user. Is a Shark device registered?"
-                )
+                # A pure-Ayla account has no skegox household. That isn't
+                # an auth failure: report no robots so the Ayla fallback
+                # runs (SHK-8).
+                logger.info("No skegox household for this account; skegox has no robots")
+                self._no_household = True
 
     async def auto_discover_household(self) -> str | None:
         """Auto-discover household ID by querying Ayla for a device SND,
@@ -217,14 +222,31 @@ class SkegoxApi:
         return await self._request("GET", path)
 
     async def get_all_devices(self) -> list[dict[str, Any]]:
-        """Get full state for all devices."""
+        """Get full state for all devices.
+
+        One robot's failed fetch no longer fails the lot: its id goes in
+        `last_failed` and the rest are returned (SHK-8).
+        """
+        self.last_failed = set()
+        if not self._household_id and self._no_household:
+            return []
+        if not self._user_id or not self._household_id:
+            await self.discover()
+            if not self._household_id:
+                return []
         device_list = await self.list_devices()
         devices = []
         for dev in device_list:
             snd = dev.get("deviceId", dev.get("snd"))
-            if snd:
-                full = await self.get_device(snd)
-                devices.append(full)
+            if not snd:
+                continue
+            try:
+                devices.append(await self.get_device(snd))
+            except SharkAuthError:
+                raise
+            except Exception:
+                logger.warning("Skegox fetch failed for device %s", snd, exc_info=True)
+                self.last_failed.add(snd)
         return devices
 
     async def fetch_property_file(
@@ -297,25 +319,16 @@ class SkegoxApi:
 
     async def send_command(self, snd: str, command: str) -> None:
         """Send a vacuum command (start, stop, pause, return, locate, mop)."""
-        command_map = {
-            "start": ("Operating_Mode", 2),
-            "stop": ("Operating_Mode", 0),
-            "pause": ("Operating_Mode", self._config.pause_operating_mode),
-            "return_to_base": ("Operating_Mode", 3),
-            "locate": ("Find_Device", 1),
-            "mop": ("Operating_Mode", 7),
-            "vacuum_and_mop": ("Operating_Mode", 8),
-        }
-        if command not in command_map:
+        entry = command_property(command, self._config.pause_operating_mode)
+        if entry is None:
             logger.warning("Unknown command: %s", command)
             return
-        prop, val = command_map[command]
+        prop, val = entry
         await self.set_desired_property(snd, prop, val)
 
     async def set_fan_speed(self, snd: str, speed: str) -> None:
         """Set vacuum fan speed (eco, normal, max)."""
-        speed_map = {"eco": 0, "normal": 1, "max": 2}
-        val = speed_map.get(speed.lower())
+        val = level_value(speed)
         if val is None:
             logger.warning("Unknown fan speed: %s", speed)
             return
@@ -329,8 +342,7 @@ class SkegoxApi:
         (RV2820YEUS). Only applies to devices with a mop tank — devices
         without Flow_Mode in their shadow will just no-op the PATCH.
         """
-        speed_map = {"eco": 0, "normal": 1, "max": 2}
-        val = speed_map.get(level.lower())
+        val = level_value(level)
         if val is None:
             logger.warning("Unknown water flow level: %s", level)
             return
