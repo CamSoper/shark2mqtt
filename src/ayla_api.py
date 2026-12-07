@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import logging
+from urllib.parse import urlparse
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -29,6 +30,7 @@ from .const import (
     RegionConfig,
 )
 from .exc import AylaApiError, SharkAuthError
+from .http_util import read_capped
 from .shark_device import SharkVacuum
 
 if TYPE_CHECKING:
@@ -199,6 +201,9 @@ class AylaApi:
         self._refresh_token: str | None = None
         self._token_expiry: datetime | None = None
         self._session: aiohttp.ClientSession | None = None
+        # Ayla MARD per datapoint URL (and which robot it belongs to).
+        self._mard_cache: dict[str, MardData] = {}
+        self._mard_dsn: dict[str, str] = {}
 
     async def _get_session(self) -> aiohttp.ClientSession:
         if self._session is None or self._session.closed:
@@ -396,13 +401,21 @@ class AylaApi:
         await self._request("POST", url, json=payload)
         logger.info("Set %s=%s on device %s", name, value, dsn)
 
-    async def get_devices(self) -> list[SharkVacuum]:
-        """Fetch all devices with their properties."""
+    async def get_devices(self, skip_offline: bool = False) -> list[SharkVacuum]:
+        """Fetch all devices with their properties.
+
+        skip_offline: don't fetch properties (or the MARD) for robots Ayla
+        lists as offline. AYLA_MERGE drops those anyway, and on a migrated
+        account that's most of them (SHK-10).
+        """
         raw_devices = await self.list_devices()
         vacuums = []
 
         for device_data in raw_devices:
             vacuum = SharkVacuum(device_data)
+            if skip_offline and not vacuum.is_online:
+                vacuums.append(vacuum)
+                continue
             try:
                 props = await self.get_device_properties(vacuum.dsn)
                 vacuum.update_properties(props)
@@ -482,29 +495,58 @@ class AylaApi:
         property value; fetching that returns JSON with a `file` field
         pointing to the real content. Returns None on any failure.
         """
-        if not isinstance(dp_url, str) or not dp_url.startswith("http"):
+        if not self._is_ayla_url(dp_url):
+            # The datapoint URL comes from cloud data, and _request attaches
+            # our Ayla token: only ever send it to Ayla's own https host.
+            if isinstance(dp_url, str) and dp_url:
+                logger.warning("Ignoring datapoint URL outside the Ayla API: %.80s", dp_url)
             return None
         try:
             dp = await self._request("GET", dp_url)
             file_url = dp.get("datapoint", {}).get("file")
-            if not file_url:
+            if not isinstance(file_url, str) or not file_url.startswith("https://"):
                 return None
             session = await self._get_session()
             async with session.get(file_url) as resp:
-                return await resp.read()
+                if resp.status >= 300:
+                    return None
+                return await read_capped(resp)
         except Exception:
             logger.debug("File datapoint fetch failed for %s", dp_url, exc_info=True)
             return None
 
+    def _is_ayla_url(self, url: Any) -> bool:
+        if not isinstance(url, str):
+            return False
+        parsed = urlparse(url)
+        return (
+            parsed.scheme == "https"
+            and parsed.hostname == urlparse(self._region.ayla_device_url).hostname
+        )
+
     async def _fetch_mard(
         self, vacuum: SharkVacuum,
     ) -> MardData:
-        """Fetch and parse Ayla Mobile_App_Room_Definition. See issue #4."""
+        """Fetch and parse Ayla Mobile_App_Room_Definition. See issue #4.
+
+        Cached by datapoint URL: the URL changes when the file does, so an
+        unchanged map costs nothing per poll (SHK-10).
+        """
         dp_url = vacuum._properties.get("Mobile_App_Room_Definition")
+        if isinstance(dp_url, str) and dp_url in self._mard_cache:
+            return self._mard_cache[dp_url]
         body = await self._fetch_file_datapoint(dp_url)
         if not body:
             return _EMPTY_MARD
-        return parse_mard(body, vacuum.product_name, vacuum.dsn, source="Ayla MARD")
+        mard = parse_mard(body, vacuum.product_name, vacuum.dsn, source="Ayla MARD")
+        if isinstance(dp_url, str):
+            # Keep one entry per robot: drop older URLs for this DSN.
+            for key in [k for k, v in self._mard_dsn.items() if v == vacuum.dsn]:
+                self._mard_cache.pop(key, None)
+                self._mard_dsn.pop(key, None)
+            self._mard_cache[dp_url] = mard
+            self._mard_dsn[dp_url] = vacuum.dsn
+        return mard
 
     async def _debug_dump_file_datapoints(self, vacuum: SharkVacuum) -> None:
         """DEBUG helper: fetch and log selected Ayla file-type datapoints.

@@ -7,6 +7,7 @@ import asyncio
 import logging
 import signal
 import time
+from collections import deque
 
 from typing import Any
 
@@ -130,6 +131,13 @@ class AylaPrefetch:
             logger.warning("Failed to prefetch Ayla room data", exc_info=True)
 
 
+# At most this many cloud writes per robot per window; extra ones are
+# dropped with a warning, so a runaway automation or a flood of MQTT
+# messages can't hammer Shark's API (and our account) (SHK-11).
+COMMAND_RATE_LIMIT = 10
+COMMAND_RATE_WINDOW_SECONDS = 60.0
+
+
 class CommandRouter:
     """Routes commands to the correct API based on per-device api_backend."""
 
@@ -142,21 +150,38 @@ class CommandRouter:
         self._skegox = skegox
         self._ayla = ayla
         self._devices = devices
+        self._recent: dict[str, deque[float]] = {}
 
     def _api_for(self, device_id: str) -> Any:
+        """The backend for this robot, or None if the cloud write is
+        over the per-robot rate limit."""
+        now = time.monotonic()
+        recent = self._recent.setdefault(device_id, deque())
+        while recent and now - recent[0] >= COMMAND_RATE_WINDOW_SECONDS:
+            recent.popleft()
+        if len(recent) >= COMMAND_RATE_LIMIT:
+            logger.warning(
+                "Dropping command for %s: more than %d in %d s",
+                device_id, COMMAND_RATE_LIMIT, int(COMMAND_RATE_WINDOW_SECONDS),
+            )
+            return None
+        recent.append(now)
         device = self._devices.get(device_id)
         if device and device.api_backend == "ayla":
             return self._ayla
         return self._skegox
 
     async def send_command(self, device_id: str, command: str) -> None:
-        await self._api_for(device_id).send_command(device_id, command)
+        if api := self._api_for(device_id):
+            await api.send_command(device_id, command)
 
     async def set_fan_speed(self, device_id: str, speed: str) -> None:
-        await self._api_for(device_id).set_fan_speed(device_id, speed)
+        if api := self._api_for(device_id):
+            await api.set_fan_speed(device_id, speed)
 
     async def set_water_flow(self, device_id: str, level: str) -> None:
-        await self._api_for(device_id).set_water_flow(device_id, level)
+        if api := self._api_for(device_id):
+            await api.set_water_flow(device_id, level)
 
     async def clean_rooms(
         self,
@@ -168,9 +193,10 @@ class CommandRouter:
         mode: str = "UserRoom",
         use_v3: bool = False,
     ) -> None:
-        await self._api_for(device_id).clean_rooms(
-            device_id, rooms, floor_id, clean_type, clean_count, mode, use_v3,
-        )
+        if api := self._api_for(device_id):
+            await api.clean_rooms(
+                device_id, rooms, floor_id, clean_type, clean_count, mode, use_v3,
+            )
 
 
 async def _fetch_skegox_mard(
@@ -220,7 +246,11 @@ async def _publish_floor_plan(
         return  # this exact file was already rendered this session
     rendered[device.dsn] = mard.raw
     try:
-        svg = render_map_svg(mard.raw, show_scan=config.map_show_scan)
+        # Rendering is CPU work (the scan PNG especially): keep it off the
+        # event loop so MQTT keepalives and commands aren't held up (SHK-23).
+        svg = await asyncio.to_thread(
+            render_map_svg, mard.raw, show_scan=config.map_show_scan,
+        )
         if svg:
             await mqtt.publish_map(device, svg)
         else:
@@ -295,6 +325,9 @@ def _apply_mop_settings(
 # Skegox MARD (room map) is re-fetched this often, so a remap in the Shark
 # app reaches room cleans without a restart (SHK-24).
 SKEGOX_MARD_TTL_SECONDS = 6 * 3600
+# ...and a missing or failed one is retried this often (most robots that
+# don't have one never will).
+SKEGOX_MARD_RETRY_SECONDS = 30 * 60
 
 # HA vacuum states that mean "something is happening right now".
 _ACTIVE_STATES = frozenset({"cleaning", "returning", "paused"})
@@ -373,9 +406,15 @@ async def _process_skegox_device(
         skegox_mard = await _fetch_skegox_mard(api, device.dsn, device.product_name)
         if skegox_mard.rooms:
             skegox_mard_cache[device.dsn] = (now, skegox_mard)
-        elif cached is not None:
-            # Keep the last good map through a failed or empty refresh.
-            skegox_mard = cached[1]
+        else:
+            # Empty or failed: keep the last good map, if any, and try again
+            # in SKEGOX_MARD_RETRY_SECONDS rather than on every poll (SHK-10).
+            if cached is not None:
+                skegox_mard = cached[1]
+            skegox_mard_cache[device.dsn] = (
+                now - SKEGOX_MARD_TTL_SECONDS + SKEGOX_MARD_RETRY_SECONDS,
+                skegox_mard,
+            )
     ayla = ayla_mard.get(device.dsn)
 
     if skegox_mard.rooms:
@@ -533,7 +572,11 @@ async def poll_loop(
                     logger.info("Using skegox API, skipping Ayla")
             if use_ayla:
                 try:
-                    ayla_devices = await ayla_api.get_devices()
+                    # In merge mode, offline Ayla robots are dropped below
+                    # anyway, so don't spend a property fetch on each.
+                    ayla_devices = await ayla_api.get_devices(
+                        skip_offline=bool(skegox_snds),
+                    )
                 except SharkAuthError:
                     if not skegox_snds:
                         raise  # Ayla is the only backend: a real auth error

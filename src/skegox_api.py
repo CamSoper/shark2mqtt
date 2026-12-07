@@ -18,6 +18,7 @@ import aiohttp
 
 from .commands import command_property, level_value
 from .const import REGIONS
+from .http_util import read_capped
 from .exc import AylaApiError, SharkAuthError
 
 if TYPE_CHECKING:
@@ -29,6 +30,9 @@ logger = logging.getLogger(__name__)
 # A "no household" answer is re-checked this often (it could be a glitch
 # or a migration in progress).
 NO_HOUSEHOLD_RECHECK_SECONDS = 3600
+# How long the polled device roster is reused. A robot added in the Shark
+# app can take up to this long to appear.
+DEVICE_LIST_TTL_SECONDS = 3600
 
 SKEGOX_CALLER = "ENDUSER_MOBILEAPP"
 
@@ -46,6 +50,8 @@ class SkegoxApi:
         self._no_household = False
         self._no_household_at = 0.0
         self.last_failed: set[str] = set()
+        self._device_list: list[dict[str, Any]] | None = None
+        self._device_list_at = 0.0
 
     async def _get_session(self) -> aiohttp.ClientSession:
         if self._session is None or self._session.closed:
@@ -206,19 +212,34 @@ class SkegoxApi:
             logger.debug("Auto-discover failed", exc_info=True)
         return None
 
-    async def list_devices(self) -> list[dict[str, Any]]:
-        """List all devices for the user."""
+    async def list_devices(self, max_age: float = 0) -> list[dict[str, Any]]:
+        """List all devices for the user.
+
+        max_age: reuse the last list if it's younger than this many seconds.
+        The roster barely changes, so polling uses DEVICE_LIST_TTL_SECONDS
+        instead of asking every poll (SHK-10).
+        """
+        if (
+            max_age > 0
+            and self._device_list is not None
+            and time.monotonic() - self._device_list_at < max_age
+        ):
+            return self._device_list
         if not self._user_id or not self._household_id:
             await self.discover()
 
         path = f"/devicesEndUserController/{self._household_id}/users/{self._user_id}"
         data = await self._request("GET", path)
         items = data.get("items", data) if isinstance(data, dict) else data
-        return items if isinstance(items, list) else [items]
+        items = items if isinstance(items, list) else [items]
+        self._device_list = items
+        self._device_list_at = time.monotonic()
+        return items
 
     def set_household(self, household_id: str) -> None:
         """Set the household ID."""
         self._household_id = household_id
+        self._device_list = None
 
     async def get_device(self, snd: str) -> dict[str, Any]:
         """Get full device state including shadow, telemetry, connectivity."""
@@ -244,7 +265,7 @@ class SkegoxApi:
             await self.discover()
             if not self._household_id:
                 return []
-        device_list = await self.list_devices()
+        device_list = await self.list_devices(max_age=DEVICE_LIST_TTL_SECONDS)
         devices = []
         for dev in device_list:
             snd = dev.get("deviceId", dev.get("snd"))
@@ -257,6 +278,8 @@ class SkegoxApi:
             except Exception:
                 logger.warning("Skegox fetch failed for device %s", snd, exc_info=True)
                 self.last_failed.add(snd)
+                # Maybe it was removed: re-read the roster next poll.
+                self._device_list = None
         return devices
 
     async def fetch_property_file(
@@ -299,6 +322,8 @@ class SkegoxApi:
             return None
         try:
             session = await self._get_session()
+            if not isinstance(presigned, str) or not presigned.startswith("https://"):
+                return None
             async with session.get(presigned) as resp:
                 if resp.status >= 300:
                     logger.debug(
@@ -306,7 +331,7 @@ class SkegoxApi:
                         snd, property_name, resp.status,
                     )
                     return None
-                return await resp.read()
+                return await read_capped(resp)
         except Exception:
             logger.debug(
                 "Presigned URL fetch failed for %s/%s",

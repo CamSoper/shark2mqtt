@@ -76,7 +76,7 @@ volumes:
 | `PAUSE_OPERATING_MODE` | No | `1` | `Operating_Mode` value sent for pause: `1` or `0`. Some models ignore `1`; `0` is also "stop" on many models, so test it first |
 | `BROWSER_LOGIN` | No | `true` | Set `false` to never launch the automated browser login. A missing or expired token then logs a "Shark login needed" error instead (see [Authentication](#authentication)) |
 | `TOKEN_DIR` | No | `/data` | Directory for persisted auth tokens |
-| `LOG_LEVEL` | No | `INFO` | `DEBUG`, `INFO`, `WARNING`, or `ERROR` |
+| `LOG_LEVEL` | No | `INFO` | `DEBUG`, `INFO`, `WARNING`, or `ERROR`. At `DEBUG`, a browser login also saves `auth_debug.har` in `TOKEN_DIR`. Passwords, cookies, login codes and tokens are stripped from it, but it still shows your account's traffic: don't attach it to an issue without reading it first |
 | `NO_MOP_ROBOTS` | No | | Comma-separated robot names or DSNs that have **no** mop. Hides water flow and Wet/Dry/Deep even if auto-detection thinks otherwise |
 | `MOP_ROBOTS` | No | | Comma-separated robot names or DSNs that **do** mop, for when auto-detection misses one |
 | `AYLA_MERGE` | No | `false` | Half-migrated accounts: also publish robots that are only on the older Ayla backend (see [#46](https://github.com/CamSoper/shark2mqtt/issues/46)) |
@@ -206,6 +206,8 @@ Each vacuum is automatically discovered by Home Assistant with the following ent
 
 Room buttons and the clean mode select appear automatically when room data is available from the Shark cloud. The water flow select appears on models that report `MopPlateAttached`, and the Wet/Dry clean mode plus Deep button on models that report a real `CleaningParameters` value. That's auto-detection from shadow fields, and it isn't perfect: some vacuum-only models (a UR2360EEUS, for one) carry mop fields too. If a robot gets mop controls it can't use, or misses ones it should have, list it in `NO_MOP_ROBOTS` or `MOP_ROBOTS`.
 
+To save cloud calls, the robot list is re-read hourly rather than every poll, so a robot you add in the SharkClean app shows up within an hour (or right away after a restart).
+
 Every entity goes unavailable when either the robot or shark2mqtt itself is down: entities watch both `shark2mqtt/<id>/available` and the bridge's `shark2mqtt/status` (which the broker sets to `offline` if shark2mqtt dies). A robot also goes unavailable when the Shark cloud reports it offline for two polls in a row; the vacuum's `cloud_online` attribute shows that flag. Room buttons for names that don't slug to Latin characters (Cyrillic, Chinese, ...) get a short hash in their ID, so each room gets its own button.
 
 `shark2mqtt/status` is retained JSON: `{"state": "online"}`, `{"state": "offline"}`, or `{"state": "auth_error", "reason": ..., "message": ...}`, where `reason` is one of `backoff`, `rate_limited`, `unavailable`, `daily_limit`, `login_needed` or `failed`. It returns to `online` once a poll succeeds again.
@@ -314,6 +316,8 @@ data:
   params:
     room: "Kitchen"
 ```
+
+shark2mqtt checks these before anything reaches Shark's cloud, and logs a warning and ignores the command otherwise: `rooms` takes 1-32 room names of up to 64 characters, `clean_count` is 1-3, `mode` is `UserRoom` or `UltraClean`, and `clean_type` is `dry` or `wet`. Any other command name must be one of the vacuum's own commands (`start`, `stop`, `pause`, `return_to_base`, `locate`, `mop`, `vacuum_and_mop`). Each robot also takes at most 10 commands a minute, so a runaway automation can't hammer the cloud.
 
 ## Contributing
 

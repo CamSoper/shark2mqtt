@@ -24,6 +24,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import math
 import struct
 import zlib
 from typing import Any
@@ -33,6 +34,14 @@ logger = logging.getLogger(__name__)
 
 PX_PER_CELL = 5          # 6 cm cells -> 5 px
 PAD = 14                 # px around the plan
+
+# Limits on what a MARD file can make us draw (SHK-23). Real homes are far
+# inside them (a few hundred cells a side, a dozen rooms); a corrupt or
+# hostile file past them is drawn without the scan, or not at all.
+MAX_GRID_CELLS = 4_000_000   # e.g. 2000 x 2000 cells = 120 m a side
+MAX_ROOMS = 200
+MAX_ROOM_POINTS = 5_000
+MAX_COORD = 100_000.0        # cells; anything past this isn't a house
 FOOTER = 40              # px for the summary line
 ROOM_COLOURS = ("#4C9F8A", "#D9894A", "#6E7FC4", "#C4607A",
                 "#8FA64B", "#B48A3C", "#5BA3C9", "#9C6BB5")
@@ -90,6 +99,9 @@ def decode_floor_grid(mard: dict[str, Any]) -> tuple[int, int, bytes] | None:
         return None
     if not isinstance(cells, bytes) or w <= 0 or h <= 0 or len(cells) != w * h:
         return None
+    if w * h > MAX_GRID_CELLS:
+        logger.debug("Floor scan too large to draw (%d x %d)", w, h)
+        return None
     return w, h, cells
 
 
@@ -116,17 +128,26 @@ def _scan_png(w: int, h: int, cells: bytes) -> bytes:
 def _rooms(mard: dict[str, Any]) -> list[dict[str, Any]]:
     """User rooms with a usable outline: name, area (m²), points [(x, y)]."""
     rooms = []
-    for area in mard.get("areas", []) or []:
+    areas = mard.get("areas", []) or []
+    if not isinstance(areas, list):
+        return rooms
+    for area in areas[:MAX_ROOMS]:
         if not isinstance(area, dict):
             continue
         if not str(area.get("area_meta_data", "")).startswith("UserRoom:"):
             continue
         pts = []
-        for p in area.get("points", []) or []:
+        raw_pts = area.get("points", []) or []
+        if not isinstance(raw_pts, list) or len(raw_pts) > MAX_ROOM_POINTS:
+            continue
+        for p in raw_pts:
             try:
-                pts.append((float(p["x"]), float(p["y"])))
+                x, y = float(p["x"]), float(p["y"])
             except (KeyError, TypeError, ValueError):
                 continue
+            if not (math.isfinite(x) and math.isfinite(y)) or max(abs(x), abs(y)) > MAX_COORD:
+                continue
+            pts.append((x, y))
         if len(pts) < 3:
             continue
         name = area.get("user_room_name") or area.get("robot_room_name") or "Room"
