@@ -12,6 +12,7 @@ after an auth failure does not get a fresh allowance of browser logins.
 
 import asyncio
 import base64
+import contextlib
 import hashlib
 import json
 import logging
@@ -29,6 +30,7 @@ import aiohttp
 from pydantic import BaseModel
 
 from .config import Settings
+from .har_scrub import scrub_har_file
 from .const import AUTH0_CUSTOM_SCHEME, AUTH0_SCOPES, REGIONS, RegionConfig
 from .exc import (
     SharkAuthDailyLimitError,
@@ -43,6 +45,8 @@ TOKEN_FILENAME = "shark2mqtt_tokens.json"
 # Circuit-breaker state, kept apart from the token file so that file's
 # format (which the HA add-on and manual-login users rely on) never changes.
 AUTH_STATE_FILENAME = "shark2mqtt_authstate.json"
+# Written only at LOG_LEVEL=DEBUG, and scrubbed (SHK-12).
+DEBUG_HAR_FILENAME = "auth_debug.har"
 
 # Circuit breaker limits
 MAX_CONSECUTIVE_FAILURES = 2
@@ -79,6 +83,8 @@ class SharkAuth:
         self._token_path = Path(config.token_dir) / TOKEN_FILENAME
         self._tokens: TokenData | None = None
         self._state_path = Path(config.token_dir) / AUTH_STATE_FILENAME
+        # A login HAR left by an older version still holds the password.
+        scrub_har_file(Path(config.token_dir) / DEBUG_HAR_FILENAME)
         # One refresh at a time: a poll and a command that both hit a 401
         # must not send two refresh grants or launch two browsers.
         self._lock = asyncio.Lock()
@@ -355,10 +361,12 @@ class SharkAuth:
                 launch_kwargs["executable_path"] = chromium_path
                 logger.debug("Using Chromium at %s", chromium_path)
             browser = await p.chromium.launch(**launch_kwargs)
+            debug_har: str | None = None
+            context = None
             try:
                 context_kwargs: dict[str, Any] = {}
                 if self._config.log_level.upper() == "DEBUG":
-                    debug_har = str(Path(self._config.token_dir) / "auth_debug.har")
+                    debug_har = str(Path(self._config.token_dir) / DEBUG_HAR_FILENAME)
                     context_kwargs["record_har_path"] = debug_har
                     logger.debug("Recording HAR to %s", debug_har)
 
@@ -486,7 +494,18 @@ class SharkAuth:
                     await self._save_failure_screenshot(page)
 
             finally:
-                await browser.close()
+                try:
+                    if context is not None:
+                        # The HAR is written when the context closes, not
+                        # when the browser does.
+                        with contextlib.suppress(Exception):
+                            await context.close()
+                    await browser.close()
+                finally:
+                    if debug_har:
+                        # Closing the browser writes the HAR; strip the
+                        # password, cookies and codes out of it right away.
+                        scrub_har_file(debug_har)
 
             if auth_error is not None:
                 if isinstance(auth_error, (asyncio.TimeoutError, TimeoutError)):
