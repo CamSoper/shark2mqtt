@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings
 
 
@@ -69,6 +69,13 @@ class Settings(BaseSettings):
     # Accepted but does nothing (kept so existing configs that set
     # OFFLINE keep starting).
     offline: bool = False
+
+    @field_validator("mqtt_ca_cert")
+    @classmethod
+    def _ca_cert_exists(cls, v: str | None) -> str | None:
+        if v and not Path(v).is_file():
+            raise ValueError(f"MQTT_CA_CERT file not found: {v}")
+        return v or None
 
     model_config = {
         "env_file": ".env",

@@ -34,9 +34,16 @@ def test_insecure_skips_checks():
 
 
 def test_ca_cert_turns_tls_on(tmp_path):
+    ca = tmp_path / "ca.pem"
+    ca.write_text("x")
     with patch("ssl.create_default_context") as make:
-        mqtt_tls_context(settings(mqtt_ca_cert="/certs/ca.pem"))
-    make.assert_called_once_with(cafile="/certs/ca.pem")
+        mqtt_tls_context(settings(mqtt_ca_cert=str(ca)))
+    make.assert_called_once_with(cafile=str(ca))
+
+
+def test_missing_ca_cert_is_a_clear_config_error(tmp_path):
+    with pytest.raises(ValueError, match="MQTT_CA_CERT file not found"):
+        settings(mqtt_ca_cert=str(tmp_path / "nope.pem"))
 
 
 @pytest.mark.asyncio

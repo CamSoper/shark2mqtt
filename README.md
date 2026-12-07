@@ -201,6 +201,8 @@ Each vacuum is automatically discovered by Home Assistant with the following ent
 | `binary_sensor.<name>_replace_battery` | Binary Sensor | Diagnostic: the robot says its battery needs replacing |
 | `binary_sensor.<name>_recommend_rest_and_recharge` | Binary Sensor | Diagnostic: the robot recommends a rest and recharge |
 | `button.<name>_deep` | Button | Deep clean (models with Wet/Dry clean mode only) |
+
+The IDs above are what Home Assistant typically creates; it may name some entities from their display name instead (for example `sensor.<name>_total_runtime` rather than `sensor.<name>_runtime`), so check the device page for the exact IDs.
 | `binary_sensor.<name>_charging` | Binary Sensor | Charging state |
 | `binary_sensor.<name>_error` | Binary Sensor | Error state (on when error present) |
 | `button.<name>_clean_<room>` | Button | One-tap room cleaning (one per room) |
@@ -212,7 +214,7 @@ Each vacuum is automatically discovered by Home Assistant with the following ent
 | `sensor.<name>_sys_st` | Sensor | Diagnostic: the robot's `sys_st` system status code (models that report `Operating_Mode_Ex` only) |
 | `binary_sensor.<name>_job_active` | Binary Sensor | Diagnostic: on while a clean job exists, including while paused (models that report `AreasToClean_V3` only) |
 
-Room buttons and the clean mode select appear automatically when room data is available from the Shark cloud. The water flow select appears on models that report `MopPlateAttached`, and the Wet/Dry clean mode plus Deep button on models that report a real `CleaningParameters` value. That's auto-detection from shadow fields, and it isn't perfect: some vacuum-only models (a UR2360EEUS, for one) carry mop fields too. If a robot gets mop controls it can't use, or misses ones it should have, list it in `NO_MOP_ROBOTS` or `MOP_ROBOTS`.
+Room buttons, the clean mode select and the Deep button appear automatically when room data is available from the Shark cloud. The water flow select appears on models that report `MopPlateAttached`, and the Wet/Dry clean mode plus Deep button on models that report a real `CleaningParameters` value. That's auto-detection from shadow fields, and it isn't perfect: some vacuum-only models (a UR2360EEUS, for one) carry mop fields too. If a robot gets mop controls it can't use, or misses ones it should have, list it in `NO_MOP_ROBOTS` or `MOP_ROBOTS`.
 
 To save cloud calls, the robot list is re-read hourly rather than every poll, so a robot you add in the SharkClean app shows up within an hour (or right away after a restart).
 
