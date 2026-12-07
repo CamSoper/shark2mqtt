@@ -32,6 +32,11 @@ _MQTT_AUTH_RCS = frozenset({4, 5, 134, 135})
 # Reconnect backoff after the broker drops or refuses us.
 MQTT_RECONNECT_MIN_SECONDS = 2
 MQTT_RECONNECT_MAX_SECONDS = 300
+# A connection must stay up this long before the backoff starts over, so a
+# broker that accepts and then drops us still gets an ever-longer wait.
+MQTT_STABLE_SECONDS = 60
+# Tries at the Ayla room prefetch (one per poll) before giving up on it.
+AYLA_PREFETCH_ATTEMPTS = 3
 
 
 def _is_mqtt_auth_failure(err: BaseException) -> bool:
@@ -93,11 +98,17 @@ class AylaPrefetch:
         self.room_data = room_data
         self.mard = mard
         self.done = False
+        self.attempts = 0
+        # Skegox MARD per device, kept across MQTT reconnects so a broker
+        # flap doesn't re-download every map.
+        self.skegox_mard: dict[str, MardData] = {}
 
     async def ensure(self, ayla_api: AylaApi) -> None:
         if self.done:
             return
-        self.done = True
+        self.attempts += 1
+        if self.attempts >= AYLA_PREFETCH_ATTEMPTS:
+            self.done = True  # last try, whatever happens
         try:
             ayla_vacuums = await ayla_api.get_devices()
             for v in ayla_vacuums:
@@ -113,6 +124,7 @@ class AylaPrefetch:
                         v.rooms,
                         v.floor_id or None,
                     )
+            self.done = True
         except Exception:
             logger.warning("Failed to prefetch Ayla room data", exc_info=True)
 
@@ -301,7 +313,9 @@ async def poll_loop(
     # Skegox MARD cache — fetched once per session per device. MARD
     # only changes on room edits/map saves, not per poll, so re-fetching
     # every cycle would waste API calls and S3 presigned URLs.
-    skegox_mard_cache: dict[str, MardData] = {}
+    skegox_mard_cache: dict[str, MardData] = (
+        ayla_prefetch.skegox_mard if ayla_prefetch is not None else {}
+    )
     # MARD file last rendered per device, so the plan is drawn once per file.
     rendered_maps: dict[str, bytes] = {}
     # Robots that have reported a real CleaningParameters value this session.
@@ -310,7 +324,10 @@ async def poll_loop(
     while True:
         any_active = False
         try:
-            await auth.ensure_authenticated()
+            # Shielded: a broker drop cancels this task, and cancelling a
+            # browser login or a refresh grant halfway could waste a login
+            # or lose a rotated refresh token. Let it finish on its own.
+            await asyncio.shield(auth.ensure_authenticated())
             if ayla_prefetch is not None:
                 await ayla_prefetch.ensure(ayla_api)
 
@@ -424,6 +441,8 @@ async def poll_loop(
                         prev_errors[device.dsn] = device.error_code
                         if device.ha_state != "docked" or device.job_active:
                             any_active = True
+                except aiomqtt.MqttError:
+                    raise
                 except Exception:
                     logger.warning("Ayla device fetch failed", exc_info=True)
 
@@ -536,11 +555,12 @@ async def _run_connected(
     circuit breaker, instead of crashing and restarting the container.
     """
     delay = MQTT_RECONNECT_MIN_SECONDS
+    loop = asyncio.get_running_loop()
     while not stop_event.is_set():
-        connected = False
+        connected_at: float | None = None
         try:
             async with mqtt:
-                connected = True
+                connected_at = loop.time()
                 await mqtt.publish_status({"state": "online"})
                 command_event = asyncio.Event()
 
@@ -561,7 +581,7 @@ async def _run_connected(
         except* _Shutdown:
             pass
         except* aiomqtt.MqttError as eg:
-            if connected:
+            if connected_at is not None and loop.time() - connected_at >= MQTT_STABLE_SECONDS:
                 delay = MQTT_RECONNECT_MIN_SECONDS
             _log_mqtt_error(config, eg.exceptions[0], delay)
 

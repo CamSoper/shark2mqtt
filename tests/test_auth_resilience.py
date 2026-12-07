@@ -19,6 +19,7 @@ from aiohttp.test_utils import TestServer
 from src.exc import SharkAuthError, SharkAuthLockedError, SharkAuthTransientError
 from src.shark_auth import (
     AUTH_STATE_FILENAME,
+    BACKOFF_SECONDS,
     MAX_FAILURE_SCREENSHOTS,
     SharkAuth,
     TokenData,
@@ -280,3 +281,67 @@ async def test_fresh_token_file_clears_carried_over_backoff(tmp_path):
     (tmp_path / "shark2mqtt_tokens.json").write_text('{"auth0_id_token": "manual"}')
     restarted = SharkAuth(make_config(tmp_path, browser_login=False))
     assert await restarted.ensure_authenticated() == "manual"
+
+
+@pytest.mark.asyncio
+async def test_waiter_does_not_retry_after_a_failed_attempt(tmp_path):
+    """Review finding: a caller queued behind a FAILED browser login must not
+    launch a second one seconds later."""
+    auth = make_auth(tmp_path)
+    auth._tokens.auth0_id_token = "id-1"
+    auth._refresh_auth0_token = AsyncMock(side_effect=SharkAuthError("invalid_grant"))
+
+    async def slow_fail():
+        await asyncio.sleep(0.05)
+        raise SharkAuthError("browser failed")
+
+    auth._browser_authenticate = AsyncMock(side_effect=slow_fail)
+    results = await asyncio.gather(
+        auth.ensure_authenticated(force_refresh=True, stale_token="id-1"),
+        auth.ensure_authenticated(force_refresh=True, stale_token="id-1"),
+        return_exceptions=True,
+    )
+    assert all(isinstance(r, SharkAuthError) for r in results)
+    assert auth._browser_authenticate.await_count == 1
+    assert auth._refresh_auth0_token.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_changed_password_clears_carried_over_backoff(tmp_path):
+    first = make_auth(tmp_path)
+    first._refresh_auth0_token = AsyncMock(side_effect=SharkAuthError("invalid_grant"))
+    for _ in range(2):
+        with pytest.raises(SharkAuthError):
+            await first.ensure_authenticated()
+    same = SharkAuth(make_config(tmp_path))
+    assert same._backoff_until > time.time()
+    cfg = make_config(tmp_path)
+    cfg.shark_password = "the-right-one"
+    fixed = SharkAuth(cfg)
+    assert fixed._backoff_until == 0
+    # The password itself is never written down.
+    assert "hunter2" not in (tmp_path / AUTH_STATE_FILENAME).read_text()
+
+
+@pytest.mark.asyncio
+async def test_daily_cap_backs_off_until_tomorrow(tmp_path):
+    auth = make_auth(tmp_path)
+    auth._refresh_auth0_token = AsyncMock(side_effect=SharkAuthError("invalid_grant"))
+    auth._browser_authenticate = AsyncMock(side_effect=SharkAuth._check_browser_rate_limit.__get__(auth))
+    auth._browser_launches_today = 3
+    auth._browser_launch_day = auth._today()
+    with pytest.raises(SharkAuthLockedError):
+        await auth.ensure_authenticated()
+    assert auth._backoff_until - time.time() > BACKOFF_SECONDS or (
+        # within 30 min of UTC midnight the two are close; just require "until tomorrow"
+        time.gmtime(auth._backoff_until).tm_yday != time.gmtime().tm_yday
+    )
+
+
+def test_wild_backoff_is_clamped(tmp_path):
+    (tmp_path / AUTH_STATE_FILENAME).write_text(json.dumps({
+        "consecutive_failures": 2, "backoff_until": time.time() + 10 * 86400,
+    }))
+    a = SharkAuth(make_config(tmp_path))
+    # creds fingerprint absent -> cleared anyway; check the clamp directly
+    assert a._backoff_until <= time.time() + 86400

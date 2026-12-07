@@ -338,7 +338,13 @@ class AylaApi:
             if resp.status == 401:
                 # Token expired mid-request — refresh and retry once
                 logger.warning("Ayla 401 — refreshing token")
-                await self.refresh_auth()
+                try:
+                    await self.refresh_auth()
+                except SharkAuthError:
+                    # Make the next call sign in again via Auth0 instead of
+                    # replaying a rejected token until its saved expiry.
+                    self._token_expiry = None
+                    raise
                 async with session.request(
                     method, url, headers=self._headers, **kwargs
                 ) as retry_resp:

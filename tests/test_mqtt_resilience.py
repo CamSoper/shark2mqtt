@@ -194,3 +194,38 @@ async def test_ayla_prefetch_runs_once(mock_ayla_api):
     await prefetch.ensure(mock_ayla_api)
     await prefetch.ensure(mock_ayla_api)
     assert mock_ayla_api.get_devices.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_backoff_grows_when_broker_drops_right_after_connect(monkeypatch, mock_config):
+    """Review finding: accept-then-drop must not reconnect every 2 s forever."""
+    monkeypatch.setattr(main_mod, "MQTT_RECONNECT_MIN_SECONDS", 0.01)
+    delays = []
+    monkeypatch.setattr(main_mod, "_log_mqtt_error", lambda c, e, d: delays.append(d))
+    stop = asyncio.Event()
+
+    class Flappy(FakeMqtt):
+        async def command_listener(self, router, devices, event):
+            if self.connects >= 5:
+                stop.set()
+                await asyncio.Event().wait()
+            raise aiomqtt.MqttError("Disconnected")
+
+    async def fake_poll(*args, **kwargs):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(main_mod, "poll_loop", fake_poll)
+    await asyncio.wait_for(_run_connected(
+        mock_config, Flappy(fail=0), AsyncMock(), AsyncMock(), AsyncMock(), AsyncMock(),
+        {}, AylaPrefetch({}, {}), stop,
+    ), timeout=5)
+    assert delays == sorted(delays) and delays[-1] > delays[0]
+
+
+@pytest.mark.asyncio
+async def test_failed_prefetch_is_retried_a_few_times(mock_ayla_api):
+    mock_ayla_api.get_devices.side_effect = RuntimeError("Ayla blip")
+    prefetch = AylaPrefetch({}, {})
+    for _ in range(5):
+        await prefetch.ensure(mock_ayla_api)
+    assert mock_ayla_api.get_devices.await_count == main_mod.AYLA_PREFETCH_ATTEMPTS

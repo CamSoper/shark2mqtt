@@ -9,6 +9,10 @@ class SharkAuthLockedError(SharkAuthError):
     """Account locked or rate-limited — do not retry."""
 
 
+class SharkAuthDailyLimitError(SharkAuthLockedError):
+    """The browser-login allowance for the day is used up."""
+
+
 class SharkAuthTransientError(SharkAuthError):
     """Auth0 was unreachable or failing (network error, 429, 5xx).
 

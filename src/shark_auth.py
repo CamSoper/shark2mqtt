@@ -20,7 +20,7 @@ import secrets
 import tempfile
 import time
 import urllib.parse
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
@@ -30,7 +30,12 @@ from pydantic import BaseModel
 
 from .config import Settings
 from .const import AUTH0_CUSTOM_SCHEME, AUTH0_SCOPES, REGIONS, RegionConfig
-from .exc import SharkAuthError, SharkAuthLockedError, SharkAuthTransientError
+from .exc import (
+    SharkAuthDailyLimitError,
+    SharkAuthError,
+    SharkAuthLockedError,
+    SharkAuthTransientError,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -83,6 +88,12 @@ class SharkAuth:
         self._backoff_until: float = 0  # time.time() epoch
         self._browser_launches_today: int = 0
         self._browser_launch_day: str = ""  # UTC date, ISO format
+        # Bumped by every finished refresh/browser attempt. A caller that
+        # waited on the lock while an attempt FAILED gets that failure
+        # instead of starting another one (no second browser in seconds).
+        self._attempt_gen = 0
+        self._last_failure: SharkAuthError | None = None
+        self._state_salt = secrets.token_hex(8)
         self._load_state()
 
     @property
@@ -145,8 +156,12 @@ class SharkAuth:
         Raises SharkAuthError if all methods fail.
         """
         self._check_backoff()
+        gen = self._attempt_gen
         async with self._lock:
             self._check_backoff()
+            if self._attempt_gen != gen and self._last_failure is not None:
+                err = self._last_failure
+                raise type(err)(f"{err} (attempt made by another caller)")
             return await self._ensure_authenticated_locked(force_refresh, stale_token)
 
     def _check_backoff(self) -> None:
@@ -210,15 +225,27 @@ class SharkAuth:
             raise
 
     def _record_success(self) -> None:
+        self._attempt_gen += 1
+        self._last_failure = None
         if self._consecutive_failures or self._backoff_until:
             self._consecutive_failures = 0
             self._backoff_until = 0
             self._save_state()
 
     def _record_failure(self, err: SharkAuthError) -> None:
+        self._attempt_gen += 1
+        self._last_failure = err
         self._consecutive_failures += 1
         backoff = 0
-        if isinstance(err, SharkAuthLockedError):
+        if isinstance(err, SharkAuthDailyLimitError):
+            # No point re-sending a dead refresh token every 30 minutes
+            # until the allowance resets: wait for the next UTC day.
+            now = datetime.now(timezone.utc)
+            tomorrow = datetime.combine(
+                now.date() + timedelta(days=1), datetime.min.time(), timezone.utc,
+            )
+            backoff = max(int((tomorrow - now).total_seconds()), 60)
+        elif isinstance(err, SharkAuthLockedError):
             backoff = BACKOFF_SECONDS
         elif self._consecutive_failures >= MAX_CONSECUTIVE_FAILURES:
             backoff = BACKOFF_SECONDS
@@ -272,7 +299,9 @@ class SharkAuth:
             # Some other 4xx (or an HTML error page): a browser login uses
             # the same client and would not help. Back off instead.
             raise SharkAuthTransientError(
-                f"Auth0 refresh failed ({status}): {error} {desc}"
+                f"Auth0 refresh failed ({status}): {error} {desc}. If this "
+                "persists, log in again (--auth-once, or a fresh "
+                "shark2mqtt_tokens.json)."
             )
         if "id_token" not in data:
             raise SharkAuthTransientError("Auth0 refresh returned no id_token")
@@ -652,6 +681,25 @@ class SharkAuth:
     def _today() -> str:
         return datetime.now(timezone.utc).date().isoformat()
 
+    def _creds_fingerprint(self) -> str:
+        """A salted, slow one-way fingerprint of the login settings.
+
+        Only used to notice that the username/password/region changed. It
+        sits next to the token file, which is worth more than the password,
+        but it's still a slow KDF so it can't be cheaply brute-forced.
+        """
+        cached = getattr(self, "_creds_fp", None)
+        if cached and cached[0] == self._state_salt:
+            return cached[1]
+        raw = "\0".join([
+            str(self._config.shark_username),
+            str(self._config.shark_password),
+            str(self._config.shark_region),
+        ]).encode()
+        fp = hashlib.pbkdf2_hmac("sha256", raw, self._state_salt.encode(), 100_000).hex()[:32]
+        self._creds_fp = (self._state_salt, fp)
+        return fp
+
     def _token_mtime(self) -> float | None:
         try:
             return self._token_path.stat().st_mtime
@@ -667,6 +715,8 @@ class SharkAuth:
         except (OSError, ValueError):
             logger.warning("Ignoring unreadable auth state file %s", self._state_path)
             return
+        if isinstance(data, dict) and isinstance(data.get("salt"), str):
+            self._state_salt = data["salt"]
         try:
             self._consecutive_failures = int(data.get("consecutive_failures", 0))
             self._backoff_until = float(data.get("backoff_until", 0))
@@ -679,14 +729,22 @@ class SharkAuth:
             self._browser_launches_today = 0
             self._browser_launch_day = ""
             return
-        saved_mtime = data.get("token_mtime")
-        if (self._consecutive_failures or self._backoff_until) and (
-            saved_mtime != self._token_mtime()
-        ):
-            # Someone dropped in a fresh token file (e.g. a manual login with
-            # BROWSER_LOGIN=false) and restarted: give it a chance right away.
+        # Never trust a backoff further out than the longest we set (a Pi
+        # that boots before NTP syncs can carry a wild clock).
+        self._backoff_until = min(self._backoff_until, time.time() + 86400)
+        changed = []
+        if data.get("token_mtime") != self._token_mtime():
+            changed.append("token file")
+        if data.get("creds") != self._creds_fingerprint():
+            changed.append("Shark login settings")
+        if (self._consecutive_failures or self._backoff_until) and changed:
+            # A fresh token file (e.g. a manual login with BROWSER_LOGIN=false)
+            # or a corrected password, then a restart: try again right away.
             # The browser launches/day count is kept regardless.
-            logger.info("Token file changed since the last auth failure; clearing backoff")
+            logger.info(
+                "%s changed since the last auth failure; clearing backoff",
+                " and ".join(changed).capitalize(),
+            )
             self._consecutive_failures = 0
             self._backoff_until = 0
             return
@@ -700,6 +758,8 @@ class SharkAuth:
         """Atomically persist the circuit breaker (0600). Never raises."""
         data = {
             "token_mtime": self._token_mtime(),
+            "salt": self._state_salt,
+            "creds": self._creds_fingerprint(),
             "consecutive_failures": self._consecutive_failures,
             "backoff_until": self._backoff_until,
             "browser_launches_today": self._browser_launches_today,
@@ -731,7 +791,7 @@ class SharkAuth:
             self._browser_launch_day = today
 
         if self._browser_launches_today >= MAX_BROWSER_LAUNCHES_PER_DAY:
-            raise SharkAuthLockedError(
+            raise SharkAuthDailyLimitError(
                 f"Browser launch limit ({MAX_BROWSER_LAUNCHES_PER_DAY}/day) reached. "
                 "Waiting until tomorrow to prevent account lockout."
             )
