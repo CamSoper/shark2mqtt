@@ -6,6 +6,18 @@ on:
     branches-ignore: ['**']
   pull_request:
     branches: [main]
+    paths:
+      - 'src/**'
+      - 'Dockerfile'
+      - 'requirements.txt'
+      - '.github/workflows/docker-publish.yml'
+
+# Nothing by default; each job asks for exactly what it needs (SHK-18).
+permissions: {}
+
+concurrency:
+  group: docker-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   REGISTRY: ghcr.io
@@ -14,23 +26,28 @@ env:
 jobs:
   build-and-push:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     permissions:
       contents: read
       packages: write
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
+      # Releases are multi-arch (the HA add-on pulls arm64 too). A PR only
+      # needs to prove the image builds, so it skips the slow QEMU arm64
+      # build (SHK-19).
       - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
+        if: github.event_name != 'pull_request'
+        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
 
       - name: Log in to GHCR
         if: github.event_name != 'pull_request'
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -38,42 +55,69 @@ jobs:
 
       - name: Extract metadata
         id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5.10.0
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=semver,pattern={{major}}
-            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/') }}
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/') && !contains(github.ref_name, '-') }}
 
       - name: Build and push
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
-          platforms: linux/amd64,linux/arm64
+          platforms: ${{ github.event_name == 'pull_request' && 'linux/amd64' || 'linux/amd64,linux/arm64' }}
           push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          # Actions caches are scoped to the ref that wrote them, so a
+          # release tag can never read one. Only PRs use it, where a second
+          # push to the same PR gets the layers back.
+          cache-from: ${{ github.event_name == 'pull_request' && 'type=gha' || '' }}
+          cache-to: ${{ github.event_name == 'pull_request' && 'type=gha,mode=max' || '' }}
 
+  # Points Cam's homelab at the new image. No stored Pulumi token: the job
+  # trades its GitHub OIDC token for a short-lived Pulumi one, and Pulumi
+  # Cloud only issues it for a v* tag of this repo (SHK-18).
   deploy:
     needs: build-and-push
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      id-token: write
     steps:
-      - name: Extract version
-        id: version
-        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+      # Before any token exists: only a plain X.Y.Z release deploys.
+      - name: Check the tag
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if ! [[ "$REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Refusing to deploy unexpected tag: $REF_NAME" >&2
+            exit 1
+          fi
+
+      - name: Get a short-lived Pulumi token
+        uses: pulumi/auth-actions@273044cc19e63ea565285da8edd4e059126a0bdb # v2.1.2
+        with:
+          organization: CamSoper-org
+          requested-token-type: urn:pulumi:token-type:access_token:personal
+          scope: user:CamSoper
+          token-expiration: 600
 
       - name: Install Pulumi ESC
-        uses: pulumi/esc-action@v1
+        uses: pulumi/esc-action@197ccaa42ab49560ce838a3010eb8345ce086896 # v1.6.0
+        with:
+          version: 0.26.0  # the CLI itself; bump by hand (Dependabot can't)
 
       - name: Update image tag in ESC
-        run: esc env set home-lab-iac/main pulumiConfig.shark2mqttImageTag "${{ steps.version.outputs.version }}"
         env:
-          PULUMI_ACCESS_TOKEN: ${{ secrets.PULUMI_ACCESS_TOKEN }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          version="${REF_NAME#v}"
+          esc env set home-lab-iac/main pulumiConfig.shark2mqttImageTag "$version"
 
       - name: Trigger deployment
         run: |
@@ -82,5 +126,3 @@ jobs:
             -H "Content-Type: application/json" \
             "https://api.pulumi.com/api/stacks/CamSoper-org/home-lab-iac/main/deployments" \
             -d '{"operation": "update"}'
-        env:
-          PULUMI_ACCESS_TOKEN: ${{ secrets.PULUMI_ACCESS_TOKEN }}
