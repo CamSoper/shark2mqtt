@@ -8,6 +8,9 @@ import hashlib
 import json
 import logging
 import re
+import ssl
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 import aiomqtt
@@ -31,6 +34,92 @@ MAX_ROOMS_PER_CLEAN = 32
 MAX_ROOM_NAME_LEN = 64
 VALID_API_MODES = ("UserRoom", "UltraClean")
 VALID_CLEAN_TYPES = ("dry", "wet")
+
+
+@dataclass(frozen=True)
+class _EntitySpec:
+    """One HA entity fed from the robot's attributes topic."""
+
+    component: str          # sensor or binary_sensor
+    key: str                # unique_id / object_id suffix: never change it
+    name: str
+    template: str           # value_template over the attributes JSON
+    extra: dict[str, Any] = field(default_factory=dict)
+    when: Callable[[Any], bool] | None = None  # only for some models
+    retract: bool = False   # delete the config on models without it
+
+
+_DIAG = {"entity_category": "diagnostic"}
+_PROBLEM = {"device_class": "problem"}
+
+# Order matters only for readability; unique_ids and object_ids are what
+# users' dashboards hang on, so a key here must never change (AGENTS.md).
+_ATTRIBUTE_ENTITIES: tuple[_EntitySpec, ...] = (
+    _EntitySpec("sensor", "battery", "Battery", "{{ value_json.battery_level }}", {
+        "unit_of_measurement": "%", "device_class": "battery", "state_class": "measurement",
+    }),
+    _EntitySpec("sensor", "rssi", "WiFi Signal", "{{ value_json.rssi }}", {
+        "unit_of_measurement": "dBm", "device_class": "signal_strength",
+        "state_class": "measurement", **_DIAG,
+    }),
+    _EntitySpec("binary_sensor", "charging", "Charging", "{{ value_json.is_charging }}", {
+        "device_class": "battery_charging",
+    }),
+    _EntitySpec("binary_sensor", "error", "Error", "{{ value_json.error_code != 0 }}", _PROBLEM),
+    _EntitySpec("sensor", "error_text", "Error Status", "{{ value_json.error_text }}", {
+        **_DIAG, "icon": "mdi:alert-circle-outline",
+    }),
+    # Self-empty dock actively evacuating.
+    _EntitySpec("binary_sensor", "evacuating", "Emptying Bin", "{{ value_json.is_evacuating }}", {
+        "device_class": "running",
+    }),
+    # A separate channel from Error_Code.
+    _EntitySpec("binary_sensor", "warning", "Warning", "{{ value_json.warning_code != 0 }}", {
+        **_PROBLEM, **_DIAG,
+    }),
+    _EntitySpec("sensor", "dock_error", "Dock Error Code", "{{ value_json.dock_error_code }}", {
+        **_DIAG, "icon": "mdi:home-alert-outline",
+    }),
+    # Base water tanks (mop-washing docks only).
+    _EntitySpec(
+        "binary_sensor", "clean_tank_empty", "Clean Water Tank Empty",
+        "{{ value_json.clean_tank_empty }}", {**_PROBLEM, "icon": "mdi:water-off"},
+        when=lambda d: d.has_dock_tanks, retract=True,
+    ),
+    _EntitySpec(
+        "binary_sensor", "dirty_tank_full", "Dirty Water Tank Full",
+        "{{ value_json.dirty_tank_full }}", {**_PROBLEM, "icon": "mdi:water-alert"},
+        when=lambda d: d.has_dock_tanks, retract=True,
+    ),
+    # Lifetime runtime (hours).
+    _EntitySpec("sensor", "runtime", "Total Runtime", "{{ value_json.run_time_cumulative }}", {
+        **_DIAG, "icon": "mdi:history",
+    }),
+    _EntitySpec("binary_sensor", "replace_battery", "Replace Battery",
+                "{{ value_json.replace_battery }}", {**_PROBLEM, **_DIAG}),
+    _EntitySpec("binary_sensor", "recommend_randr", "Recommend Rest And Recharge",
+                "{{ value_json.recommend_rest_and_recharge }}", {**_PROBLEM, **_DIAG}),
+    # Models whose shadow carries Operating_Mode_Ex only.
+    _EntitySpec("sensor", "sys_st", "System Status Code", "{{ value_json.sys_st }}", {
+        **_DIAG, "icon": "mdi:state-machine",
+    }, when=lambda d: d.sys_st is not None),
+    # Models reporting AreasToClean_V3 in a readable form only.
+    _EntitySpec("binary_sensor", "job_active", "Job Active", "{{ value_json.job_active }}", {
+        "device_class": "running", **_DIAG,
+    }, when=lambda d: d.job_active is not None),
+)
+
+
+def mqtt_tls_context(config: Any) -> ssl.SSLContext | None:
+    """The TLS context for the broker, or None for plain MQTT (the default)."""
+    ca = getattr(config, "mqtt_ca_cert", None) or None
+    if not (getattr(config, "mqtt_tls", False) or ca):
+        return None
+    ctx = ssl.create_default_context(cafile=ca)
+    if getattr(config, "mqtt_tls_insecure", False):
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+    return ctx
 
 
 def _room_list(value: Any) -> list[str] | None:
@@ -115,12 +204,15 @@ class MqttClient:
             qos=1,
             retain=True,
         )
+        tls = mqtt_tls_context(self._config)
         self._client = aiomqtt.Client(
             hostname=self._config.mqtt_host,
             port=self._config.mqtt_port,
             username=self._config.mqtt_username,
             password=self._config.mqtt_password,
             will=will,
+            tls_context=tls,
+            tls_insecure=bool(tls) and self._config.mqtt_tls_insecure or None,
         )
         # A reconnect gets a fresh broker session, which may have lost the
         # retained configs (no persistence), so publish everything again.
@@ -292,272 +384,29 @@ class MqttClient:
                 retain=True,
             )
 
-        # Battery sensor
-        await self._publish(
-            f"{HA_DISCOVERY_PREFIX}/sensor/{uid}_battery/config",
-            {
-                "name": "Battery",
-                "unique_id": f"{uid}_battery",
-                "object_id": f"{slug}_battery",
+        # The attribute-backed sensors, from the table below.
+        for spec in _ATTRIBUTE_ENTITIES:
+            topic = f"{HA_DISCOVERY_PREFIX}/{spec.component}/{uid}_{spec.key}/config"
+            if spec.when is not None and not spec.when(device):
+                if spec.retract:
+                    # Retained configs linger in HA unless explicitly
+                    # deleted (an empty retained payload).
+                    await self._publish(topic, "", retain=True)
+                continue
+            config: dict[str, Any] = {
+                "name": spec.name,
+                "unique_id": f"{uid}_{spec.key}",
+                "object_id": f"{slug}_{spec.key}",
                 "state_topic": f"{self._prefix}/{dsn}/attributes",
-                "value_template": "{{ value_json.battery_level }}",
-                "unit_of_measurement": "%",
-                "device_class": "battery",
-                "state_class": "measurement",
-                **self._availability(dsn),
-                "device": device.device_info,
-            },
-            retain=True,
-        )
-
-        # RSSI sensor
-        await self._publish(
-            f"{HA_DISCOVERY_PREFIX}/sensor/{uid}_rssi/config",
-            {
-                "name": "WiFi Signal",
-                "unique_id": f"{uid}_rssi",
-                "object_id": f"{slug}_rssi",
-                "state_topic": f"{self._prefix}/{dsn}/attributes",
-                "value_template": "{{ value_json.rssi }}",
-                "unit_of_measurement": "dBm",
-                "device_class": "signal_strength",
-                "state_class": "measurement",
-                "entity_category": "diagnostic",
-                **self._availability(dsn),
-                "device": device.device_info,
-            },
-            retain=True,
-        )
-
-        # Charging binary sensor
-        await self._publish(
-            f"{HA_DISCOVERY_PREFIX}/binary_sensor/{uid}_charging/config",
-            {
-                "name": "Charging",
-                "unique_id": f"{uid}_charging",
-                "object_id": f"{slug}_charging",
-                "state_topic": f"{self._prefix}/{dsn}/attributes",
-                "value_template": "{{ value_json.is_charging }}",
-                "payload_on": True,
-                "payload_off": False,
-                "device_class": "battery_charging",
-                **self._availability(dsn),
-                "device": device.device_info,
-            },
-            retain=True,
-        )
-
-        # Error binary sensor (ON when error_code != 0)
-        await self._publish(
-            f"{HA_DISCOVERY_PREFIX}/binary_sensor/{uid}_error/config",
-            {
-                "name": "Error",
-                "unique_id": f"{uid}_error",
-                "object_id": f"{slug}_error",
-                "state_topic": f"{self._prefix}/{dsn}/attributes",
-                "value_template": "{{ value_json.error_code != 0 }}",
-                "payload_on": True,
-                "payload_off": False,
-                "device_class": "problem",
-                **self._availability(dsn),
-                "device": device.device_info,
-            },
-            retain=True,
-        )
-
-        # Error text sensor (shows error description)
-        await self._publish(
-            f"{HA_DISCOVERY_PREFIX}/sensor/{uid}_error_text/config",
-            {
-                "name": "Error Status",
-                "unique_id": f"{uid}_error_text",
-                "object_id": f"{slug}_error_text",
-                "state_topic": f"{self._prefix}/{dsn}/attributes",
-                "value_template": "{{ value_json.error_text }}",
-                "entity_category": "diagnostic",
-                "icon": "mdi:alert-circle-outline",
-                **self._availability(dsn),
-                "device": device.device_info,
-            },
-            retain=True,
-        )
-
-        # Emptying bin binary sensor (self-empty dock actively evacuating)
-        await self._publish(
-            f"{HA_DISCOVERY_PREFIX}/binary_sensor/{uid}_evacuating/config",
-            {
-                "name": "Emptying Bin",
-                "unique_id": f"{uid}_evacuating",
-                "object_id": f"{slug}_evacuating",
-                "state_topic": f"{self._prefix}/{dsn}/attributes",
-                "value_template": "{{ value_json.is_evacuating }}",
-                "payload_on": True,
-                "payload_off": False,
-                "device_class": "running",
-                **self._availability(dsn),
-                "device": device.device_info,
-            },
-            retain=True,
-        )
-
-        # Warning binary sensor (separate channel from Error_Code)
-        await self._publish(
-            f"{HA_DISCOVERY_PREFIX}/binary_sensor/{uid}_warning/config",
-            {
-                "name": "Warning",
-                "unique_id": f"{uid}_warning",
-                "object_id": f"{slug}_warning",
-                "state_topic": f"{self._prefix}/{dsn}/attributes",
-                "value_template": "{{ value_json.warning_code != 0 }}",
-                "payload_on": True,
-                "payload_off": False,
-                "device_class": "problem",
-                "entity_category": "diagnostic",
-                **self._availability(dsn),
-                "device": device.device_info,
-            },
-            retain=True,
-        )
-
-        # Dock error code sensor
-        await self._publish(
-            f"{HA_DISCOVERY_PREFIX}/sensor/{uid}_dock_error/config",
-            {
-                "name": "Dock Error Code",
-                "unique_id": f"{uid}_dock_error",
-                "object_id": f"{slug}_dock_error",
-                "state_topic": f"{self._prefix}/{dsn}/attributes",
-                "value_template": "{{ value_json.dock_error_code }}",
-                "entity_category": "diagnostic",
-                "icon": "mdi:home-alert-outline",
-                **self._availability(dsn),
-                "device": device.device_info,
-            },
-            retain=True,
-        )
-
-        # Base water tanks (mop-washing docks only). Like the water flow
-        # select, retract the configs on models without them so an entity
-        # published by mistake never lingers in HA.
-        for key, name, field, icon in (
-            ("clean_tank_empty", "Clean Water Tank Empty", "clean_tank_empty", "mdi:water-off"),
-            ("dirty_tank_full", "Dirty Water Tank Full", "dirty_tank_full", "mdi:water-alert"),
-        ):
-            topic = f"{HA_DISCOVERY_PREFIX}/binary_sensor/{uid}_{key}/config"
-            if device.has_dock_tanks:
-                await self._publish(
-                    topic,
-                    {
-                        "name": name,
-                        "unique_id": f"{uid}_{key}",
-                        "object_id": f"{slug}_{key}",
-                        "state_topic": f"{self._prefix}/{dsn}/attributes",
-                        "value_template": f"{{{{ value_json.{field} }}}}",
-                        "payload_on": True,
-                        "payload_off": False,
-                        "device_class": "problem",
-                        "icon": icon,
-                        **self._availability(dsn),
-                        "device": device.device_info,
-                    },
-                    retain=True,
-                )
-            else:
-                await self._publish(topic, "", retain=True)
-
-        # Lifetime runtime sensor (unit unconfirmed upstream, exposed raw)
-        await self._publish(
-            f"{HA_DISCOVERY_PREFIX}/sensor/{uid}_runtime/config",
-            {
-                "name": "Total Runtime",
-                "unique_id": f"{uid}_runtime",
-                "object_id": f"{slug}_runtime",
-                "state_topic": f"{self._prefix}/{dsn}/attributes",
-                "value_template": "{{ value_json.run_time_cumulative }}",
-                "entity_category": "diagnostic",
-                "icon": "mdi:history",
-                **self._availability(dsn),
-                "device": device.device_info,
-            },
-            retain=True,
-        )
-
-        # Maintenance binary sensors
-        await self._publish(
-            f"{HA_DISCOVERY_PREFIX}/binary_sensor/{uid}_replace_battery/config",
-            {
-                "name": "Replace Battery",
-                "unique_id": f"{uid}_replace_battery",
-                "object_id": f"{slug}_replace_battery",
-                "state_topic": f"{self._prefix}/{dsn}/attributes",
-                "value_template": "{{ value_json.replace_battery }}",
-                "payload_on": True,
-                "payload_off": False,
-                "device_class": "problem",
-                "entity_category": "diagnostic",
-                **self._availability(dsn),
-                "device": device.device_info,
-            },
-            retain=True,
-        )
-
-        await self._publish(
-            f"{HA_DISCOVERY_PREFIX}/binary_sensor/{uid}_recommend_randr/config",
-            {
-                "name": "Recommend Rest And Recharge",
-                "unique_id": f"{uid}_recommend_randr",
-                "object_id": f"{slug}_recommend_randr",
-                "state_topic": f"{self._prefix}/{dsn}/attributes",
-                "value_template": "{{ value_json.recommend_rest_and_recharge }}",
-                "payload_on": True,
-                "payload_off": False,
-                "device_class": "problem",
-                "entity_category": "diagnostic",
-                **self._availability(dsn),
-                "device": device.device_info,
-            },
-            retain=True,
-        )
-
-        # System state code sensor — only for models whose shadow carries
-        # Operating_Mode_Ex, so other models don't get an always-empty entity.
-        if device.sys_st is not None:
-            await self._publish(
-                f"{HA_DISCOVERY_PREFIX}/sensor/{uid}_sys_st/config",
-                {
-                    "name": "System Status Code",
-                    "unique_id": f"{uid}_sys_st",
-                    "object_id": f"{slug}_sys_st",
-                    "state_topic": f"{self._prefix}/{dsn}/attributes",
-                    "value_template": "{{ value_json.sys_st }}",
-                    "entity_category": "diagnostic",
-                    "icon": "mdi:state-machine",
-                    **self._availability(dsn),
-                    "device": device.device_info,
-                },
-                retain=True,
-            )
-
-        # Clean job assigned binary sensor — only for models reporting
-        # AreasToClean_V3 in a readable form.
-        if device.job_active is not None:
-            await self._publish(
-                f"{HA_DISCOVERY_PREFIX}/binary_sensor/{uid}_job_active/config",
-                {
-                    "name": "Job Active",
-                    "unique_id": f"{uid}_job_active",
-                    "object_id": f"{slug}_job_active",
-                    "state_topic": f"{self._prefix}/{dsn}/attributes",
-                    "value_template": "{{ value_json.job_active }}",
-                    "payload_on": True,
-                    "payload_off": False,
-                    "device_class": "running",
-                    "entity_category": "diagnostic",
-                    **self._availability(dsn),
-                    "device": device.device_info,
-                },
-                retain=True,
-            )
+                "value_template": spec.template,
+            }
+            if spec.component == "binary_sensor":
+                config["payload_on"] = True
+                config["payload_off"] = False
+            config.update(spec.extra)
+            config.update(self._availability(dsn))
+            config["device"] = device.device_info
+            await self._publish(topic, config, retain=True)
 
         # Device trigger for error events (fires in HA automation UI)
         await self._publish(

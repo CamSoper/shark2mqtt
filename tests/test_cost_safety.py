@@ -393,3 +393,25 @@ async def test_clean_rooms_is_forgiving_about_case_and_numbers():
     handler = await listen(client, [msg("shark2mqtt/D1/send_command", payload)], {"D1": robot()})
     kw = handler.clean_rooms.await_args.kwargs
     assert (kw["clean_count"], kw["mode"], kw["clean_type"]) == (2, "UltraClean", "dry")
+
+
+# --- SHK-25: room source priority ----------------------------------------------
+
+
+def test_choose_rooms_priority():
+    from src.main import _choose_rooms
+
+    sk = MardData({"AZ_1": "Den"}, ["Den"], "F_SK")
+    ay = MardData({"AZ_2": "Hall"}, ["Hall"], "F_AY")
+    empty = MardData({}, [], None)
+    dev = robot()
+    dev.rooms = ["Skegox List Room"]
+    assert _choose_rooms(dev, sk, ay, ("F_RL", ["X"]))[0] == "Skegox MARD"
+    assert _choose_rooms(dev, empty, ay, ("F_RL", ["X"]))[:2] == ("Ayla MARD", ["Hall"])
+    # The skegox Robot_Room_List beats the Ayla one.
+    assert _choose_rooms(dev, empty, None, ("F_RL", ["X"])) is None
+    dev.rooms = []
+    assert _choose_rooms(dev, empty, None, ("F_RL", ["X"])) == (
+        "Ayla Robot_Room_List fallback", ["X"], None, "F_RL",
+    )
+    assert _choose_rooms(dev, empty, None, None) is None

@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import asyncio
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock
 
 import pytest
 
-from src.shark_device import SharkVacuum
+from src.config import Settings
 
 
 @pytest.fixture
@@ -17,15 +17,18 @@ def command_event():
 
 
 @pytest.fixture
-def mock_config():
-    config = MagicMock()
-    config.poll_interval = 5  # short for tests
-    config.poll_interval_active = 1
-    config.mqtt_prefix = "shark2mqtt"
-    config.ayla_merge = False
-    config.mop_robots = ""
-    config.no_mop_robots = ""
-    return config
+def mock_config(tmp_path):
+    """Real Settings, so an unset option reads as its real default (a
+    MagicMock attribute is truthy, which silently turned features on)."""
+    return Settings(
+        _env_file=None,
+        shark_username="u",
+        shark_password="p",
+        mqtt_host="localhost",
+        poll_interval=5,  # short for tests
+        poll_interval_active=1,
+        token_dir=str(tmp_path),
+    )
 
 
 @pytest.fixture
@@ -130,3 +133,11 @@ def _no_internet(monkeypatch):
 
     monkeypatch.setattr(socket.socket, "connect", connect)
     monkeypatch.setattr(socket.socket, "connect_ex", connect_ex)
+
+
+@pytest.fixture(autouse=True)
+def _fast_command_settle(monkeypatch):
+    """The 5 s post-command wait is real-time; tests don't need it."""
+    from src import main
+
+    monkeypatch.setattr(main, "COMMAND_SETTLE_SECONDS", 0.01)

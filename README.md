@@ -70,10 +70,14 @@ volumes:
 | `MQTT_PORT` | No | `1883` | MQTT broker port |
 | `MQTT_USERNAME` | No | | MQTT broker username |
 | `MQTT_PASSWORD` | No | | MQTT broker password |
+| `MQTT_TLS` | No | `false` | Connect to the broker over TLS (usually with `MQTT_PORT=8883`). Uses the system's trusted CAs unless `MQTT_CA_CERT` is set |
+| `MQTT_CA_CERT` | No | | Path to a CA certificate (PEM) for the broker. Setting it turns TLS on |
+| `MQTT_TLS_INSECURE` | No | `false` | Skip the broker's certificate and hostname check (self-signed certs you can't add a CA for). Only for a broker on a network you trust |
 | `MQTT_PREFIX` | No | `shark2mqtt` | MQTT topic prefix |
 | `POLL_INTERVAL` | No | `300` | Polling interval in seconds |
 | `POLL_INTERVAL_ACTIVE` | No | `20` | Polling interval while a robot is cleaning, returning, paused or on a job (online robots only) |
 | `PAUSE_OPERATING_MODE` | No | `1` | `Operating_Mode` value sent for pause: `1` or `0`. Some models ignore `1`; `0` is also "stop" on many models, so test it first |
+| `AUTH_ONCE` | No | `false` | Log in, save the token and exit (the same as the `--auth-once` flag; see [Authentication](#authentication)) |
 | `BROWSER_LOGIN` | No | `true` | Set `false` to never launch the automated browser login. A missing or expired token then logs a "Shark login needed" error instead (see [Authentication](#authentication)) |
 | `TOKEN_DIR` | No | `/data` | Directory for persisted auth tokens |
 | `LOG_LEVEL` | No | `INFO` | `DEBUG`, `INFO`, `WARNING`, or `ERROR`. At `DEBUG`, a browser login also saves `auth_debug.har` in `TOKEN_DIR`. Passwords, cookies, login codes and tokens are stripped from it, but it still shows your account's traffic and email address: don't attach it to an issue without reading it first |
@@ -122,9 +126,6 @@ secrets:
 volumes:
   shark2mqtt_data:
 ```
-
-The running image must include Docker secrets support; rebuild from this source
-until it is included in a published image.
 
 ## Authentication
 
@@ -193,6 +194,15 @@ Each vacuum is automatically discovered by Home Assistant with the following ent
 | `sensor.<name>_battery` | Sensor | Battery level (%) |
 | `sensor.<name>_rssi` | Sensor | WiFi signal strength (dBm) |
 | `sensor.<name>_error_text` | Sensor | Current error description |
+| `binary_sensor.<name>_warning` | Binary Sensor | On when the robot reports a warning |
+| `binary_sensor.<name>_emptying_bin` | Binary Sensor | On while the base empties the robot's bin |
+| `sensor.<name>_dock_error_code` | Sensor | Diagnostic: the base's error code |
+| `sensor.<name>_total_runtime` | Sensor | Diagnostic: lifetime cleaning time, in hours |
+| `binary_sensor.<name>_replace_battery` | Binary Sensor | Diagnostic: the robot says its battery needs replacing |
+| `binary_sensor.<name>_recommend_rest_and_recharge` | Binary Sensor | Diagnostic: the robot recommends a rest and recharge |
+| `button.<name>_deep` | Button | Deep clean (models with Wet/Dry clean mode only) |
+
+The IDs above are what Home Assistant typically creates; it may name some entities from their display name instead (for example `sensor.<name>_total_runtime` rather than `sensor.<name>_runtime`), so check the device page for the exact IDs.
 | `binary_sensor.<name>_charging` | Binary Sensor | Charging state |
 | `binary_sensor.<name>_error` | Binary Sensor | Error state (on when error present) |
 | `button.<name>_clean_<room>` | Button | One-tap room cleaning (one per room) |
@@ -204,11 +214,13 @@ Each vacuum is automatically discovered by Home Assistant with the following ent
 | `sensor.<name>_sys_st` | Sensor | Diagnostic: the robot's `sys_st` system status code (models that report `Operating_Mode_Ex` only) |
 | `binary_sensor.<name>_job_active` | Binary Sensor | Diagnostic: on while a clean job exists, including while paused (models that report `AreasToClean_V3` only) |
 
-Room buttons and the clean mode select appear automatically when room data is available from the Shark cloud. The water flow select appears on models that report `MopPlateAttached`, and the Wet/Dry clean mode plus Deep button on models that report a real `CleaningParameters` value. That's auto-detection from shadow fields, and it isn't perfect: some vacuum-only models (a UR2360EEUS, for one) carry mop fields too. If a robot gets mop controls it can't use, or misses ones it should have, list it in `NO_MOP_ROBOTS` or `MOP_ROBOTS`.
+Room buttons, the clean mode select and the Deep button appear automatically when room data is available from the Shark cloud. The water flow select appears on models that report `MopPlateAttached`, and the Wet/Dry clean mode plus Deep button on models that report a real `CleaningParameters` value. That's auto-detection from shadow fields, and it isn't perfect: some vacuum-only models (a UR2360EEUS, for one) carry mop fields too. If a robot gets mop controls it can't use, or misses ones it should have, list it in `NO_MOP_ROBOTS` or `MOP_ROBOTS`.
 
 To save cloud calls, the robot list is re-read hourly rather than every poll, so a robot you add in the SharkClean app shows up within an hour (or right away after a restart).
 
 Every entity goes unavailable when either the robot or shark2mqtt itself is down: entities watch both `shark2mqtt/<id>/available` and the bridge's `shark2mqtt/status` (which the broker sets to `offline` if shark2mqtt dies). A robot also goes unavailable when the Shark cloud reports it offline for two polls in a row; the vacuum's `cloud_online` attribute shows that flag. Room buttons for names that don't slug to Latin characters (Cyrillic, Chinese, ...) get a short hash in their ID, so each room gets its own button.
+
+Each robot also has an "error" device trigger for automations, fed by `shark2mqtt/<id>/error_event`, which fires once each time a new error code appears.
 
 `shark2mqtt/status` is retained JSON: `{"state": "online"}`, `{"state": "offline"}`, or `{"state": "auth_error", "reason": ..., "message": ...}`, where `reason` is one of `backoff`, `rate_limited`, `unavailable`, `daily_limit`, `login_needed` or `failed`. It returns to `online` once a poll succeeds again.
 

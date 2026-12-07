@@ -131,6 +131,10 @@ class AylaPrefetch:
             logger.warning("Failed to prefetch Ayla room data", exc_info=True)
 
 
+# After a command, wait this long before polling so the robot's state has
+# caught up. A module setting so tests can set it to 0.
+COMMAND_SETTLE_SECONDS = 5.0
+
 # At most this many cloud writes per robot per window; extra ones are
 # dropped with a warning, so a runaway automation or a flood of MQTT
 # messages can't hammer Shark's API (and our account) (SHK-11).
@@ -381,6 +385,25 @@ def _auth_status(err: SharkAuthError) -> dict[str, str]:
     return {"state": "auth_error", "reason": reason, "message": text}
 
 
+def _choose_rooms(
+    device: SharkVacuum,
+    skegox_mard: MardData,
+    ayla_mard: MardData | None,
+    ayla_room_list: tuple[str, list[str]] | None,
+) -> tuple[str, list[str], dict[str, str] | None, str | None] | None:
+    """Which room source wins for a skegox robot (see the priority list in
+    _process_skegox_device): (source, rooms, name map, floor id), or None
+    to keep the skegox Robot_Room_List already on the device."""
+    if skegox_mard.rooms:
+        return "Skegox MARD", skegox_mard.rooms, skegox_mard.name_map, skegox_mard.floor_id
+    if ayla_mard and ayla_mard.rooms:
+        return "Ayla MARD", ayla_mard.rooms, ayla_mard.name_map, ayla_mard.floor_id
+    if not device.rooms and ayla_room_list is not None:
+        floor_id, rooms = ayla_room_list
+        return "Ayla Robot_Room_List fallback", rooms, None, floor_id
+    return None
+
+
 async def _process_skegox_device(
     api: SkegoxApi,
     mqtt: MqttClient,
@@ -398,14 +421,15 @@ async def _process_skegox_device(
     """Rooms, discovery, map and state for one skegox robot. True if busy."""
     _apply_mop_settings(device, config, wet_dry_seen)
 
-    # Room source priority (issue #4):
-    # 1. Skegox MARD — authoritative for migrated devices,
+    # Room source priority (issue #4), first one with rooms wins:
+    # 1. Skegox MARD: authoritative for migrated devices,
     #    has current floor_id and current AZ_N -> name map.
-    # 2. Ayla MARD — authoritative for pure-Ayla accounts.
+    # 2. Ayla MARD: authoritative for pure-Ayla accounts.
     #    Stale on migrated accounts (frozen at migration).
-    # 3. Ayla Robot_Room_List fallback (shadow-parsed).
-    # 4. Skegox Robot_Room_List (already on device from
-    #    from_skegox, left as-is when nothing else applies).
+    # 3. Skegox Robot_Room_List (already on the device from
+    #    from_skegox).
+    # 4. Ayla Robot_Room_List, only when the skegox list is empty
+    #    (rooms set up before the skegox migration).
     now = time.monotonic()
     cached = skegox_mard_cache.get(device.dsn)
     if cached is not None and now - cached[0] < SKEGOX_MARD_TTL_SECONDS:
@@ -424,35 +448,19 @@ async def _process_skegox_device(
                 skegox_mard,
             )
     ayla = ayla_mard.get(device.dsn)
-
-    if skegox_mard.rooms:
+    choice = _choose_rooms(device, skegox_mard, ayla, ayla_room_data.get(device.dsn))
+    if choice is not None:
+        source, rooms, name_map, floor_id = choice
         if first_poll:
             logger.info(
-                "Using Skegox MARD rooms for %s (%s): %s (floor_id=%s)",
-                device.product_name, device.dsn,
-                skegox_mard.rooms, skegox_mard.floor_id,
+                "Using %s rooms for %s (%s): %s (floor_id=%s)",
+                source, device.product_name, device.dsn, rooms, floor_id,
             )
-        device.rooms = skegox_mard.rooms
-        device.room_name_map = skegox_mard.name_map
-        if skegox_mard.floor_id:
-            device.floor_id = skegox_mard.floor_id
-    elif ayla and ayla.rooms:
-        if first_poll:
-            logger.info(
-                "Using Ayla MARD rooms for %s (%s): %s (floor_id=%s)",
-                device.product_name, device.dsn, ayla.rooms, ayla.floor_id,
-            )
-        device.rooms = ayla.rooms
-        device.room_name_map = ayla.name_map
-        if ayla.floor_id:
-            device.floor_id = ayla.floor_id
-    elif not device.rooms and device.dsn in ayla_room_data:
-        device.floor_id, device.rooms = ayla_room_data[device.dsn]
-        if first_poll:
-            logger.info(
-                "Using Ayla Robot_Room_List fallback for %s (%s): %s (floor_id=%s)",
-                device.product_name, device.dsn, device.rooms, device.floor_id,
-            )
+        device.rooms = rooms
+        if name_map is not None:
+            device.room_name_map = name_map
+        if floor_id:
+            device.floor_id = floor_id
 
     devices_map[device.dsn] = device
     await mqtt.publish_discovery(device)
@@ -650,7 +658,7 @@ async def poll_loop(
             await asyncio.wait_for(command_event.wait(), timeout=interval)
             command_event.clear()
             logger.debug("Poll triggered early by command, waiting for device to update")
-            await asyncio.sleep(5)
+            await asyncio.sleep(COMMAND_SETTLE_SECONDS)
         except TimeoutError:
             pass
 

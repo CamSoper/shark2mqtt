@@ -74,6 +74,23 @@ class TokenData(BaseModel):
     saved_at: str | None = None
 
 
+def parse_auth_redirect(url: Any, expected_state: str) -> str | None:
+    """The auth code from Auth0's custom-scheme redirect, or None.
+
+    A redirect carrying a different `state` than the one we sent isn't
+    ours and is ignored.
+    """
+    if not isinstance(url, str) or not url.startswith(AUTH0_CUSTOM_SCHEME):
+        return None
+    qs = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+    code = (qs.get("code") or [None])[0]
+    state = (qs.get("state") or [None])[0]
+    if state is not None and state != expected_state:
+        logger.warning("Ignoring an auth redirect with an unexpected state")
+        return None
+    return code or None
+
+
 def chromium_launch_kwargs(
     headless: bool, chromium_path: str | None, sandbox: bool,
 ) -> dict[str, Any]:
@@ -415,12 +432,10 @@ class SharkAuth:
 
                 def _on_cdp_request(params: dict) -> None:
                     url = params.get("request", {}).get("url", "")
-                    if url.startswith(AUTH0_CUSTOM_SCHEME):
+                    code = parse_auth_redirect(url, state)
+                    if code and not auth_code_future.done():
                         logger.info("Auth code captured via CDP redirect")
-                        parsed = urllib.parse.urlparse(url)
-                        qs = urllib.parse.parse_qs(parsed.query)
-                        if "code" in qs and not auth_code_future.done():
-                            auth_code_future.set_result(qs["code"][0])
+                        auth_code_future.set_result(code)
 
                 cdp.on("Network.requestWillBeSent", _on_cdp_request)
                 await cdp.send("Network.enable")
