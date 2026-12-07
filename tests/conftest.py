@@ -89,3 +89,44 @@ def make_skegox_device(
             },
         },
     }
+
+
+@pytest.fixture(autouse=True)
+def _no_internet(monkeypatch):
+    """Tests may only talk to loopback: never to Shark, Ayla, Auth0 or skegox."""
+    import socket
+
+    real = socket.getaddrinfo
+
+    def guarded(host, *args, **kwargs):
+        if host not in ("localhost", "127.0.0.1", "::1", None):
+            raise OSError(f"test tried to reach {host!r}; tests are offline-only")
+        return real(host, *args, **kwargs)
+
+    monkeypatch.setattr(socket, "getaddrinfo", guarded)
+
+    # asyncio skips getaddrinfo for numeric IPs, so guard connect() too.
+    import ipaddress
+
+    real_connect = socket.socket.connect
+    real_connect_ex = socket.socket.connect_ex
+
+    def _check(address):
+        if isinstance(address, tuple) and address:
+            try:
+                ip = ipaddress.ip_address(address[0])
+            except ValueError:
+                return
+            if not ip.is_loopback:
+                raise OSError(f"test tried to connect to {address[0]}; tests are offline-only")
+
+    def connect(self, address):
+        _check(address)
+        return real_connect(self, address)
+
+    def connect_ex(self, address):
+        _check(address)
+        return real_connect_ex(self, address)
+
+    monkeypatch.setattr(socket.socket, "connect", connect)
+    monkeypatch.setattr(socket.socket, "connect_ex", connect_ex)

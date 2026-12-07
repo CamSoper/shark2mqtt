@@ -70,13 +70,16 @@ class SkegoxApi:
         """Make an authenticated request to the skegox API."""
         session = await self._get_session()
         url = f"{self._region.skegox_base}{path}"
+        used_token = self._auth.id_token
         headers = self._headers()
 
         async with session.request(method, url, headers=headers, **kwargs) as resp:
             if resp.status == 401:
                 # Token expired — refresh and retry
                 logger.warning("Skegox 401 — refreshing auth")
-                await self._auth.ensure_authenticated(force_refresh=True)
+                await self._auth.ensure_authenticated(
+                    force_refresh=True, stale_token=used_token,
+                )
                 headers = self._headers()
                 async with session.request(method, url, headers=headers, **kwargs) as retry:
                     if retry.status >= 300:
