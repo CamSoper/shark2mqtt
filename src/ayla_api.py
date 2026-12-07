@@ -518,10 +518,15 @@ class AylaApi:
     def _is_ayla_url(self, url: Any) -> bool:
         if not isinstance(url, str):
             return False
-        parsed = urlparse(url)
-        return (
-            parsed.scheme == "https"
-            and parsed.hostname == urlparse(self._region.ayla_device_url).hostname
+        try:
+            parsed = urlparse(url)
+        except ValueError:
+            return False
+        host = parsed.hostname or ""
+        # Datapoint URLs can name an Ayla field host other than the region's
+        # device host, so allow any Ayla host, and nothing else.
+        return parsed.scheme == "https" and (
+            host == "aylanetworks.com" or host.endswith(".aylanetworks.com")
         )
 
     async def _fetch_mard(

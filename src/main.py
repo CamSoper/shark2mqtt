@@ -171,17 +171,25 @@ class CommandRouter:
             return self._ayla
         return self._skegox
 
-    async def send_command(self, device_id: str, command: str) -> None:
+    # Each returns False if the command was dropped by the rate limit, so
+    # the caller doesn't record a level or wake a poll for it.
+    async def send_command(self, device_id: str, command: str) -> bool:
         if api := self._api_for(device_id):
             await api.send_command(device_id, command)
+            return True
+        return False
 
-    async def set_fan_speed(self, device_id: str, speed: str) -> None:
+    async def set_fan_speed(self, device_id: str, speed: str) -> bool:
         if api := self._api_for(device_id):
             await api.set_fan_speed(device_id, speed)
+            return True
+        return False
 
-    async def set_water_flow(self, device_id: str, level: str) -> None:
+    async def set_water_flow(self, device_id: str, level: str) -> bool:
         if api := self._api_for(device_id):
             await api.set_water_flow(device_id, level)
+            return True
+        return False
 
     async def clean_rooms(
         self,

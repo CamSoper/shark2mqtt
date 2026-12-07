@@ -34,7 +34,10 @@ VALID_CLEAN_TYPES = ("dry", "wet")
 
 
 def _room_list(value: Any) -> list[str] | None:
-    """A clean list of room names, or None if `value` isn't one."""
+    """The room names, unchanged, or None if `value` isn't a sane list.
+
+    Names are checked stripped but passed on as given: the robot's own
+    name may carry spaces, and to_robot_room_names() matches exactly."""
     if isinstance(value, str):
         value = [value]
     if not isinstance(value, list) or not 1 <= len(value) <= MAX_ROOMS_PER_CLEAN:
@@ -43,8 +46,7 @@ def _room_list(value: Any) -> list[str] | None:
     for room in value:
         if not isinstance(room, str):
             return None
-        room = room.strip()
-        if not room or len(room) > MAX_ROOM_NAME_LEN:
+        if not room.strip() or len(room.strip()) > MAX_ROOM_NAME_LEN:
             return None
         rooms.append(room)
     return rooms
@@ -56,6 +58,8 @@ def _clean_count(value: Any) -> int | None:
         return None
     if isinstance(value, str) and value.strip().isdigit():
         value = int(value.strip())
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
     if isinstance(value, int) and 1 <= value <= 3:
         return value
     return None
@@ -804,23 +808,29 @@ class MqttClient:
                         logger.warning("Ignoring unknown command %.32r for %s", command, device_id)
                         continue
                     logger.info("Command received: %s for %s", command, device_id)
-                    await command_handler.send_command(device_id, command)
+                    sent = await command_handler.send_command(device_id, command)
+                    wake_poll = sent is not False
                 elif topic.endswith("/set_fan_speed"):
                     speed = payload.strip().lower()
                     if level_value(speed) is None:
                         logger.warning("Ignoring unknown fan speed %.32r for %s", speed, device_id)
                         continue
                     logger.info("Fan speed received: %s for %s", speed, device_id)
-                    self._fan_speed_overrides[device_id] = speed
-                    await command_handler.set_fan_speed(device_id, speed)
+                    # Remember it only once it was really sent (not rate-limited).
+                    sent = await command_handler.set_fan_speed(device_id, speed)
+                    wake_poll = sent is not False
+                    if wake_poll:
+                        self._fan_speed_overrides[device_id] = speed
                 elif topic.endswith("/set_water_flow"):
                     level = payload.strip().lower()
                     if level_value(level) is None:
                         logger.warning("Ignoring unknown water flow %.32r for %s", level, device_id)
                         continue
                     logger.info("Water flow level received: %s for %s", level, device_id)
-                    self._water_flow_overrides[device_id] = level
-                    await command_handler.set_water_flow(device_id, level)
+                    sent = await command_handler.set_water_flow(device_id, level)
+                    wake_poll = sent is not False
+                    if wake_poll:
+                        self._water_flow_overrides[device_id] = level
                 elif topic.endswith("/send_command"):
                     logger.info("send_command received for %s", device_id)
                     await self._handle_send_command(
@@ -857,8 +867,11 @@ class MqttClient:
     ) -> None:
         """Handle room button press — dispatches clean_rooms with current mode."""
         data = json.loads(payload)
-        rooms = _room_list(data.get("room") if isinstance(data, dict) else None)
-        if not rooms or len(rooms) != 1:
+        # Our own discovery payload: the name came from the robot's map, so
+        # only its type is checked (no length cap).
+        room = data.get("room") if isinstance(data, dict) else None
+        rooms = [room] if isinstance(room, str) and room.strip() else None
+        if not rooms:
             logger.warning("clean_room button: no valid room in payload: %.100r", payload)
             return
         room = rooms[0]
@@ -961,6 +974,8 @@ class MqttClient:
             return fid
 
         clean_type = params.get("clean_type", "dry")
+        if isinstance(clean_type, str):
+            clean_type = clean_type.strip().lower()
         if command in ("clean_room", "matrix_clean", "clean_rooms") and (
             clean_type not in VALID_CLEAN_TYPES
         ):
@@ -1002,6 +1017,11 @@ class MqttClient:
                 logger.warning("clean_rooms: clean_count must be 1, 2 or 3")
                 return
             mode = params.get("mode", "UserRoom")
+            mode = next(
+                (m for m in VALID_API_MODES
+                 if isinstance(mode, str) and m.lower() == mode.strip().lower()),
+                mode,
+            )
             if mode not in VALID_API_MODES:
                 logger.warning("clean_rooms: mode must be UserRoom or UltraClean, got %.32r", mode)
                 return

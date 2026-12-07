@@ -12,6 +12,7 @@ after an auth failure does not get a fresh allowance of browser logins.
 
 import asyncio
 import base64
+import contextlib
 import hashlib
 import json
 import logging
@@ -361,6 +362,7 @@ class SharkAuth:
                 logger.debug("Using Chromium at %s", chromium_path)
             browser = await p.chromium.launch(**launch_kwargs)
             debug_har: str | None = None
+            context = None
             try:
                 context_kwargs: dict[str, Any] = {}
                 if self._config.log_level.upper() == "DEBUG":
@@ -493,6 +495,11 @@ class SharkAuth:
 
             finally:
                 try:
+                    if context is not None:
+                        # The HAR is written when the context closes, not
+                        # when the browser does.
+                        with contextlib.suppress(Exception):
+                            await context.close()
                     await browser.close()
                 finally:
                     if debug_har:

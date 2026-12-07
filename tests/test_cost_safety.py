@@ -307,6 +307,7 @@ async def test_read_capped():
     "http://ads-field.aylanetworks.com/apiv1/dp/1.json",   # not https
     "https://evil.example/apiv1/dp/1.json",                # not Ayla
     "https://ads-field.aylanetworks.com.evil.example/x",  # look-alike
+    "https://evilaylanetworks.com/x",                      # suffix trick
     42,
 ])
 @pytest.mark.asyncio
@@ -353,7 +354,42 @@ def test_map_drops_non_finite_and_absurd_points():
     assert svg and "nan" not in svg.lower() and "1000000000000" not in svg
 
 
-def test_huge_floor_grid_is_not_drawn():
-    big = map_render.MAX_GRID_CELLS + 1
-    mard = json.loads(_mard_with([{"x": 0, "y": 0}], w=big, h=1))
-    assert map_render.decode_floor_grid(mard) is None
+def _grid_mard(w, h):
+    grid = _pb(3, w) + _pb(4, h) + _pb_bytes(6, b"\x01" * (w * h))
+    return {"mapStatePbFloorBase64String": base64.b64encode(_pb_bytes(5, grid)).decode()}
+
+
+def test_huge_floor_grid_is_not_drawn(monkeypatch):
+    monkeypatch.setattr(map_render, "MAX_GRID_CELLS", 100)
+    assert map_render.decode_floor_grid(_grid_mard(10, 10)) is not None
+    assert map_render.decode_floor_grid(_grid_mard(11, 10)) is None
+
+
+@pytest.mark.asyncio
+async def test_ayla_field_host_is_allowed(tmp_path):
+    ayla = AylaApi(settings(token_dir=str(tmp_path)), MagicMock())
+    ayla._request = AsyncMock(return_value={"datapoint": {"file": "http://s3/x"}})
+    await ayla._fetch_file_datapoint("https://ads-field-1a2b.aylanetworks.com/apiv1/dp/1.json")
+    ayla._request.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_rate_limited_level_is_not_remembered():
+    client = MqttClient(settings())
+    handler = AsyncMock()
+    handler.set_fan_speed.return_value = False  # dropped by the rate limit
+    ev = asyncio.Event()
+    await listen(client, [msg("shark2mqtt/D1/set_fan_speed", b"max")], {"D1": robot()}, handler, ev)
+    assert client._fan_speed_overrides == {}
+    assert not ev.is_set()
+
+
+@pytest.mark.asyncio
+async def test_clean_rooms_is_forgiving_about_case_and_numbers():
+    client = MqttClient(settings())
+    payload = json.dumps({"command": "clean_rooms", "params": {
+        "rooms": ["Kitchen "], "clean_count": 2.0, "mode": "ultraclean", "clean_type": "Dry",
+    }}).encode()
+    handler = await listen(client, [msg("shark2mqtt/D1/send_command", payload)], {"D1": robot()})
+    kw = handler.clean_rooms.await_args.kwargs
+    assert (kw["clean_count"], kw["mode"], kw["clean_type"]) == (2, "UltraClean", "dry")

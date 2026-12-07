@@ -29,6 +29,7 @@ _SECRET_PARAMS = frozenset({
     "code", "state", "code_verifier", "code_challenge", "password",
     "username", "email", "access_token", "id_token", "refresh_token",
     "token", "client_secret", "nonce", "session_token", "ticket",
+    "login_hint",
 })
 
 
