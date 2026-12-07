@@ -28,13 +28,14 @@ OFFLINE_POLLS_TO_UNAVAILABLE = 2
 def room_id_slug(room: str, taken: set[str]) -> str:
     """The unique_id/object_id part for a room's Clean button.
 
-    Latin names keep exactly the slug they always had (dashboards depend
-    on them). A name that slugs to nothing (Cyrillic, Chinese, ...) or to
-    a slug another room already took gets a short stable hash instead, so
-    every room gets its own button (SHK-14).
+    The first room to claim a slug keeps exactly the ID it always had
+    (dashboards depend on them), including the empty slug the first
+    non-Latin room used to get. Any later room whose name slugs to nothing
+    (Cyrillic, Chinese, ...) or to a slug already taken gets a short stable
+    hash instead, so every room gets its own button (SHK-14).
     """
     slug = re.sub(r"[^a-z0-9]+", "_", room.lower()).strip("_")
-    if slug and slug not in taken:
+    if slug not in taken:
         return slug
     digest = hashlib.sha256(room.encode("utf-8")).hexdigest()[:8]
     return f"{slug}_{digest}" if slug else f"room_{digest}"
@@ -61,8 +62,10 @@ class MqttClient:
         # of overwriting it with the default (SHK-24).
         self._listening = False
         self._retained_ready = asyncio.Event()
-        # Consecutive polls each robot has reported cloud-offline.
+        # Consecutive polls each robot has been cloud-offline or unfetchable.
         self._offline_polls: dict[str, int] = {}
+        # True once connected for real (not in unit tests that never connect).
+        self._expect_listener = False
 
     async def __aenter__(self) -> MqttClient:
         will = aiomqtt.Will(
@@ -84,6 +87,7 @@ class MqttClient:
         self._map_sigs.clear()
         self._listening = False
         self._retained_ready = asyncio.Event()
+        self._expect_listener = True
         await self._client.__aenter__()
         # Announce online
         await self._publish(f"{self._prefix}/status", {"state": "online"}, retain=True)
@@ -600,7 +604,7 @@ class MqttClient:
 
             # Publish current clean mode state, restored from the retained
             # value if there is one.
-            if dsn not in self._clean_modes and self._listening:
+            if dsn not in self._clean_modes and self._expect_listener:
                 with contextlib.suppress(TimeoutError):
                     await asyncio.wait_for(self._retained_ready.wait(), timeout=3)
             mode = self._clean_modes.get(dsn, default_mode)
@@ -678,6 +682,18 @@ class MqttClient:
                     "Error on %s: %s (code %d)",
                     device.product_name, device.error_text, device.error_code,
                 )
+
+    async def publish_unreachable(self, devices: list[SharkVacuum]) -> None:
+        """A robot couldn't be fetched this poll: unavailable only on the
+        second miss in a row, like a cloud-offline robot, so one timeout
+        doesn't flap every entity."""
+        down = []
+        for device in devices:
+            n = self._offline_polls.get(device.dsn, 0) + 1
+            self._offline_polls[device.dsn] = n
+            if n >= OFFLINE_POLLS_TO_UNAVAILABLE:
+                down.append(device)
+        await self.publish_unavailable(down)
 
     async def publish_unavailable(self, devices: list[SharkVacuum]) -> None:
         """Mark all devices as unavailable."""

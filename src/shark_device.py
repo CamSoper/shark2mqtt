@@ -110,7 +110,13 @@ class SharkVacuum:
             "product_name": metadata.get("deviceName", "Shark Robot"),
             "model": registry.get("Device_Model_Number", "Unknown"),
             "oem_model": registry.get("Device_Serial_Num", ""),
-            "connection_status": "Online" if connectivity.get("connected") else "Offline",
+            # Only an explicit connected=false counts as offline: if skegox
+            # ever omits the flag, robots must not all go unavailable.
+            "connection_status": (
+                "Offline"
+                if isinstance(connectivity, dict) and connectivity.get("connected", True) is False
+                else "Online"
+            ),
         }
         vac = cls(compat)
 

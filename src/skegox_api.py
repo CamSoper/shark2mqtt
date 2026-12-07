@@ -26,6 +26,10 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# A "no household" answer is re-checked this often (it could be a glitch
+# or a migration in progress).
+NO_HOUSEHOLD_RECHECK_SECONDS = 3600
+
 SKEGOX_CALLER = "ENDUSER_MOBILEAPP"
 
 
@@ -40,6 +44,7 @@ class SkegoxApi:
         self._household_id: str | None = None
         self._user_id: str | None = None
         self._no_household = False
+        self._no_household_at = 0.0
         self.last_failed: set[str] = set()
 
     async def _get_session(self) -> aiohttp.ClientSession:
@@ -127,6 +132,7 @@ class SkegoxApi:
                 # runs (SHK-8).
                 logger.info("No skegox household for this account; skegox has no robots")
                 self._no_household = True
+                self._no_household_at = time.monotonic()
 
     async def auto_discover_household(self) -> str | None:
         """Auto-discover household ID by querying Ayla for a device SND,
@@ -228,7 +234,11 @@ class SkegoxApi:
         `last_failed` and the rest are returned (SHK-8).
         """
         self.last_failed = set()
-        if not self._household_id and self._no_household:
+        if (
+            not self._household_id
+            and self._no_household
+            and time.monotonic() - self._no_household_at < NO_HOUSEHOLD_RECHECK_SECONDS
+        ):
             return []
         if not self._user_id or not self._household_id:
             await self.discover()

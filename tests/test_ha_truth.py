@@ -159,8 +159,9 @@ async def test_one_failed_robot_doesnt_take_the_rest_down(mock_mqtt, mock_ayla_a
     bad = vac(dsn="BAD1")
     await run_one_poll(api, mock_ayla_api, mock_mqtt, config, {"BAD1": bad})
     assert [c.args[0].dsn for c in mock_mqtt.publish_state.await_args_list] == ["OK1"]
-    unavailable = [d.dsn for c in mock_mqtt.publish_unavailable.await_args_list for d in c.args[0]]
-    assert unavailable == ["BAD1"]
+    unreachable = [d.dsn for c in mock_mqtt.publish_unreachable.await_args_list for d in c.args[0]]
+    assert unreachable == ["BAD1"]
+    mock_mqtt.publish_unavailable.assert_not_awaited()
     mock_ayla_api.get_devices.assert_not_awaited()  # BAD1 is a skegox robot
 
 
@@ -246,8 +247,10 @@ def test_non_latin_rooms_get_distinct_stable_ids():
         taken.add(s)
         ids.append(s)
     assert len(set(ids)) == 3
-    assert all(i.startswith("room_") for i in ids)
-    assert room_id_slug("Кухня", set()) == ids[0]
+    # The first keeps the empty slug it always had (unique_id ..._clean_).
+    assert ids[0] == ""
+    assert all(i.startswith("room_") for i in ids[1:])
+    assert room_id_slug("Спальня", {""}) == ids[1]
 
 
 def test_colliding_slugs_get_distinct_ids():
@@ -318,7 +321,7 @@ async def test_status_returns_to_online_after_auth_recovers(mock_mqtt, mock_ayla
 @pytest.mark.asyncio
 async def test_clean_mode_restored_from_retained_state():
     client, calls = capture_client()
-    client._listening = True
+    client._expect_listener = True  # as after a real connect
     raw = make_skegox_device(dsn="D1")
     raw["shadow"]["properties"]["reported"]["Robot_Room_List"] = {"value": "F:Kitchen"}
 
@@ -381,3 +384,58 @@ async def test_skegox_mard_refreshes_after_ttl(monkeypatch, mock_mqtt, mock_ayla
     cache["D1"] = (cache["D1"][0] - main_mod.SKEGOX_MARD_TTL_SECONDS - 1, cache["D1"][1])
     await main_mod._process_skegox_device(*args)
     assert calls == ["D1", "D1"]
+
+
+@pytest.mark.asyncio
+async def test_ayla_auth_trouble_in_merge_mode_spares_skegox(mock_mqtt, mock_ayla_api):
+    config = settings(ayla_merge=True, poll_interval=60)
+    api = AsyncMock()
+    api.get_all_devices.return_value = [make_skegox_device(dsn="SK1")]
+    api.last_failed = set()
+    api.fetch_property_file.return_value = None
+    mock_ayla_api.get_devices.side_effect = SharkAuthError("Ayla token_sign_in failed (500)")
+    await run_one_poll(api, mock_ayla_api, mock_mqtt, config)
+    assert [c.args[0].dsn for c in mock_mqtt.publish_state.await_args_list] == ["SK1"]
+    mock_mqtt.publish_unavailable.assert_not_awaited()
+    states = [c.args[0]["state"] for c in mock_mqtt.publish_status.await_args_list]
+    assert "auth_error" not in states
+
+
+def test_missing_connectivity_counts_as_online():
+    raw = make_skegox_device()
+    del raw["connectivityStatus"]
+    assert SharkVacuum.from_skegox(raw).is_online
+    raw["connectivityStatus"] = {}
+    assert SharkVacuum.from_skegox(raw).is_online
+    raw["connectivityStatus"] = {"connected": False}
+    assert not SharkVacuum.from_skegox(raw).is_online
+
+
+@pytest.mark.asyncio
+async def test_one_failed_fetch_doesnt_flap():
+    client, calls = capture_client()
+    d = vac(dsn="D1")
+    await client.publish_unreachable([d])
+    assert not [t for t, _, _ in calls if t.endswith("/available")]
+    await client.publish_unreachable([d])
+    assert [p for t, p, _ in calls if t.endswith("/available")] == ["offline"]
+    await client.publish_state(d)  # back: counter resets
+    await client.publish_unreachable([d])
+    assert [p for t, p, _ in calls if t.endswith("/available")] == ["offline", "online"]
+
+
+@pytest.mark.asyncio
+async def test_no_household_is_rechecked_hourly(tmp_path, monkeypatch):
+    import base64
+
+    from src import skegox_api as sk
+
+    auth = MagicMock()
+    payload = base64.urlsafe_b64encode(json.dumps({"sub": "auth0|abc"}).encode()).decode().rstrip("=")
+    auth.id_token = f"x.{payload}.y"
+    api = SkegoxApi(settings(token_dir=str(tmp_path)), auth)
+    api._request = AsyncMock(return_value={"households": []})
+    await api.get_all_devices()
+    api._no_household_at -= sk.NO_HOUSEHOLD_RECHECK_SECONDS + 1
+    await api.get_all_devices()
+    assert api._request.await_count == 2

@@ -477,14 +477,14 @@ async def poll_loop(
                 logger.warning("Skegox device fetch failed", exc_info=True)
                 skegox_ok = False
                 raw_devices = []
-                await mqtt.publish_unavailable([
+                await mqtt.publish_unreachable([
                     d for d in devices_map.values() if d.api_backend != "ayla"
                 ])
             failed = getattr(api, "last_failed", None)
             failed = failed if isinstance(failed, set) else set()
             if failed:
                 skegox_snds |= failed
-                await mqtt.publish_unavailable([
+                await mqtt.publish_unreachable([
                     devices_map[d] for d in failed if d in devices_map
                 ])
             for raw in raw_devices:
@@ -508,7 +508,7 @@ async def poll_loop(
                         "Poll failed for %s (%s)", device.product_name, device.dsn,
                         exc_info=True,
                     )
-                    await mqtt.publish_unavailable([devices_map.get(device.dsn, device)])
+                    await mqtt.publish_unreachable([devices_map.get(device.dsn, device)])
 
             # --- Ayla: fallback when skegox has no robots, or AYLA_MERGE ---
             if first_poll and skegox_ok:
@@ -535,13 +535,19 @@ async def poll_loop(
                 try:
                     ayla_devices = await ayla_api.get_devices()
                 except SharkAuthError:
-                    raise
+                    if not skegox_snds:
+                        raise  # Ayla is the only backend: a real auth error
+                    # AYLA_MERGE: Ayla sign-in trouble (its errors are also
+                    # SharkAuthError) mustn't take the skegox robots down.
+                    logger.warning("Ayla auth failed; skegox robots unaffected", exc_info=True)
+                    ayla_devices = None
                 except Exception:
                     logger.warning("Ayla device fetch failed", exc_info=True)
-                    await mqtt.publish_unavailable([
+                    ayla_devices = None
+                if ayla_devices is None:
+                    await mqtt.publish_unreachable([
                         d for d in devices_map.values() if d.api_backend == "ayla"
                     ])
-                    ayla_devices = None
                 if ayla_devices is not None:
                     if skegox_snds:
                         # AYLA_MERGE (issue #46): a half-migrated account
