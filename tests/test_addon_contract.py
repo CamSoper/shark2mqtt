@@ -240,3 +240,78 @@ def _topic_values(snap: dict, key: str) -> set[str]:
         if key == "availability_topic":
             out.update(a["topic"] for a in p.get("availability", []) if "topic" in a)
     return out
+
+
+# --- Entry point: the add-on runs `python -m src.main` with env vars only -------
+
+
+class TestEntryPoint:
+    def _run_main(self, monkeypatch, argv, env):
+        from unittest.mock import MagicMock
+
+        from src import main as main_mod
+
+        seen = {}
+
+        def fake_run(config):
+            seen["config"] = config
+            return "coro"
+
+        for k in list(os.environ):
+            if k.lower() in Settings.model_fields:
+                monkeypatch.delenv(k)
+        for k, v in env.items():
+            monkeypatch.setenv(k, v)
+        monkeypatch.setattr(main_mod, "run", fake_run)
+        ran = MagicMock()
+        monkeypatch.setattr(main_mod.asyncio, "run", ran)
+        monkeypatch.setattr(main_mod.logging, "basicConfig", MagicMock())
+        monkeypatch.setattr("sys.argv", ["src.main", *argv])
+        main_mod.main()
+        ran.assert_called_once_with("coro")
+        return seen["config"], main_mod.logging.basicConfig
+
+    ADDON_ENV = {
+        "SHARK_USERNAME": "u@example.com", "SHARK_PASSWORD": "pw",
+        "MQTT_HOST": "core-mosquitto", "MQTT_PORT": "1884", "TOKEN_DIR": "/data",
+        "POLL_INTERVAL": "120", "LOG_LEVEL": "debug", "AYLA_MERGE": "true",
+    }
+
+    def test_main_reads_the_addon_env(self, monkeypatch):
+        config, basic = self._run_main(monkeypatch, [], self.ADDON_ENV)
+        assert (config.mqtt_host, config.mqtt_port, config.token_dir) == (
+            "core-mosquitto", 1884, "/data")
+        assert (config.poll_interval, config.ayla_merge, config.auth_once) == (120, True, False)
+        import logging
+
+        assert basic.call_args.kwargs["level"] == logging.DEBUG
+
+    def test_auth_once_flag(self, monkeypatch):
+        config, _ = self._run_main(monkeypatch, ["--auth-once"], self.ADDON_ENV)
+        assert config.auth_once is True
+
+    def test_unknown_log_level_falls_back_to_info(self, monkeypatch):
+        import logging
+
+        _, basic = self._run_main(monkeypatch, [], {**self.ADDON_ENV, "LOG_LEVEL": "chatty"})
+        assert basic.call_args.kwargs["level"] == logging.INFO
+
+
+class TestTokenFileFormat:
+    """Manual-login users and the add-on's /data hold this file across
+    versions: what we write must stay readable by older releases."""
+
+    KEYS = {
+        "auth0_refresh_token", "auth0_id_token", "auth0_access_token",
+        "ayla_access_token", "ayla_refresh_token", "ayla_token_expiry", "saved_at",
+    }
+
+    def test_written_token_file_keeps_its_keys(self, tmp_path):
+        from datetime import datetime, timezone
+
+        auth = SharkAuth(_settings(token_dir=str(tmp_path)))
+        auth.update_ayla_tokens("a", "r", datetime(2030, 1, 1, tzinfo=timezone.utc))
+        data = json.loads((tmp_path / TOKEN_FILENAME).read_text())
+        assert set(data) == self.KEYS
+        # Circuit-breaker state lives in its own file, never in this one.
+        assert not any("backoff" in k or "launch" in k for k in data)
