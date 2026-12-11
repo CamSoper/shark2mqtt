@@ -123,7 +123,13 @@ async def test_ayla_skips_offline_robots_when_asked(tmp_path):
     vacs = await ayla.get_devices(skip_offline=True)
     assert [v.dsn for v in vacs] == ["ON", "OFF"]
     fetched = [c.args[0] for c in ayla.get_device_properties.await_args_list]
-    assert fetched == ["ON"]
+    # The offline one is read once to see whether it's really gone (issue
+    # #74), then skipped until the hourly recheck.
+    assert fetched == ["ON", "OFF"]
+    ayla._fetch_mard.assert_awaited_once()
+    await ayla.get_devices(skip_offline=True)
+    fetched = [c.args[0] for c in ayla.get_device_properties.await_args_list]
+    assert fetched == ["ON", "OFF", "ON"]
 
 
 @pytest.mark.asyncio

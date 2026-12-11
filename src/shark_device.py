@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from .const import (
@@ -27,6 +28,7 @@ from .const import (
     PROP_GET_AREAS_TO_CLEAN_V3,
     PROP_GET_EXTENDED_ERROR_CODE,
     PROP_GET_FLOW_MODE,
+    PROP_GET_MISSION_COMPLETE,
     PROP_GET_MOP_PLATE_ATTACHED,
     PROP_GET_OPERATING_MODE,
     PROP_GET_OPERATING_MODE_EX,
@@ -49,6 +51,31 @@ SYS_ST_RETURNING = 7
 SYS_ST_DOCKED = 13
 SYS_ST_DOCK_ACTIVITY = 32
 
+# The cloud's connectivity flag alone is too twitchy to hang availability on.
+# An Ayla robot that reported a property this recently is treated as
+# reachable even when Ayla's connection_status says Offline (issue #74).
+# Records left behind by a migration to skegox are months old, so this
+# still filters those.
+AYLA_REPORT_FRESH = timedelta(hours=24)
+# ...but "busy right now" (fast polling) needs a much fresher report: a
+# robot that is really cleaning reports constantly.
+AYLA_REPORT_LIVE = timedelta(minutes=15)
+# Skegox robots drop and re-open their cloud connection many times a day
+# while sitting on the dock. Only a disconnect that has lasted this long
+# counts as offline.
+SKEGOX_DISCONNECT_GRACE = timedelta(minutes=15)
+
+
+def _parse_cloud_time(value: Any) -> datetime | None:
+    """A cloud timestamp ("2026-12-09T10:04:11Z") as aware UTC, or None."""
+    if not isinstance(value, str) or not value or value == "null":
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
 
 class SharkVacuum:
     """Represents a Shark robot vacuum with its current state."""
@@ -65,6 +92,12 @@ class SharkVacuum:
         self.rooms: list[str] = []
         self.has_areas_v3: bool = False
         self.api_backend: str = "ayla"
+        # Newest time the robot itself reported a property to Ayla (None on
+        # skegox, or when Ayla sent no usable timestamps).
+        self.last_reported_at: datetime | None = None
+        # When skegox last saw the robot's connection drop (None on Ayla,
+        # or when skegox didn't say).
+        self.last_disconnected_at: datetime | None = None
         self.room_name_map: dict[str, str] = {}
         # MOP_ROBOTS / NO_MOP_ROBOTS: True/False forces the mop capability
         # gates below; None leaves them to auto-detection.
@@ -119,6 +152,8 @@ class SharkVacuum:
             ),
         }
         vac = cls(compat)
+        if isinstance(connectivity, dict):
+            vac.last_disconnected_at = _parse_cloud_time(connectivity.get("lastDisconnectedAt"))
 
         # Populate properties from telemetry (real-time) and shadow (reported)
         # Telemetry has live battery/RSSI; shadow has operating mode, etc.
@@ -221,6 +256,12 @@ class SharkVacuum:
             value = prop.get("value")
             if name is not None:
                 self._properties[name] = value
+            # Only what the robot sent: SET_ properties are stamped by our
+            # own commands, which a dead robot accepts just as happily.
+            if isinstance(name, str) and name.startswith("GET_"):
+                stamp = _parse_cloud_time(prop.get("data_updated_at"))
+                if stamp and (self.last_reported_at is None or stamp > self.last_reported_at):
+                    self.last_reported_at = stamp
 
     def _get_prop(self, name: str, default: Any = None) -> Any:
         return self._properties.get(name, default)
@@ -478,7 +519,35 @@ class SharkVacuum:
 
     @property
     def is_online(self) -> bool:
+        """The cloud's own connectivity flag, as reported."""
         return self.connection_status == "Online"
+
+    def reachable(self, ayla_window: timedelta = AYLA_REPORT_FRESH) -> bool:
+        """Whether to treat the robot as there, which takes more than the
+        cloud's flag. Ayla lists some working robots as Offline while still
+        serving their live data (issue #74), so a recent report counts.
+        Skegox robots reconnect many times a day, so a disconnect only
+        counts once it has lasted SKEGOX_DISCONNECT_GRACE.
+
+        A timestamp in the future (clock skew, bad data) is not evidence.
+        """
+        if self.is_online:
+            return True
+        now = datetime.now(timezone.utc)
+        if self.api_backend == "ayla":
+            seen = self.last_reported_at
+            return seen is not None and timedelta(0) <= now - seen < ayla_window
+        dropped = self.last_disconnected_at
+        return dropped is not None and timedelta(0) <= now - dropped < SKEGOX_DISCONNECT_GRACE
+
+    @property
+    def is_reachable(self) -> bool:
+        return self.reachable()
+
+    @property
+    def is_live(self) -> bool:
+        """Reachable on fresh enough evidence to justify fast polling."""
+        return self.reachable(ayla_window=AYLA_REPORT_LIVE)
 
     @property
     def is_evacuating(self) -> bool:
@@ -586,6 +655,22 @@ class SharkVacuum:
         return val if isinstance(val, str) else None
 
     @property
+    def mission_complete(self) -> bool | None:
+        """The robot's raw MissionComplete flag; None when not reported.
+
+        On RV3020XEUS and RV2820ZEUS it stays false through a whole-floor
+        run, including the dock visit between the vacuum and mop passes
+        (issue #64). Not used for state: on UR2850ZEUS it reads true in the
+        middle of a mop run.
+        """
+        val = self._get_prop(PROP_GET_MISSION_COMPLETE)
+        if isinstance(val, bool):
+            return val
+        if isinstance(val, int) and val in (0, 1):
+            return bool(val)
+        return None
+
+    @property
     def uses_job_state(self) -> bool:
         """True when both job fields are readable, enabling job-aware state."""
         return self.sys_st is not None and self.job_active is not None
@@ -615,8 +700,8 @@ class SharkVacuum:
             # STOP is 0, which is falsy, so compare against None explicitly.
             "operating_mode": self.operating_mode.name if self.operating_mode is not None else "unknown",
             "is_docked": self.is_docked,
-            # The cloud's connectivity flag (two offline polls in a row make
-            # the entities unavailable).
+            # The cloud's connectivity flag. Two unreachable polls in a row
+            # make the entities unavailable (see is_reachable).
             "cloud_online": self.is_online,
             "firmware_version": self.firmware_version,
             "model_number": self.model_number,
@@ -655,6 +740,9 @@ class SharkVacuum:
             attrs["job_active"] = job_active
             attrs["job_clean_type"] = self.job_clean_type
             attrs["job_trigger"] = self.job_trigger
+        mission_complete = self.mission_complete
+        if mission_complete is not None:
+            attrs["mission_complete"] = mission_complete
         return attrs
 
     @property

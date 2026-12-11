@@ -31,7 +31,10 @@ BASE_ENTITIES = {
 }
 ROOM_ENTITIES = {("_clean_mode", "_clean_mode")}
 MOP_ENTITIES = {("_water_flow", "_water_flow")}
-NEW_JOB_ENTITIES = {("_sys_st", "_sys_st"), ("_job_active", "_job_active")}
+NEW_JOB_ENTITIES = {
+    ("_sys_st", "_sys_st"), ("_job_active", "_job_active"),
+    ("_mission_complete", "_mission_complete"),
+}
 
 
 async def discovered_ids(mock_config, vac: SharkVacuum) -> set[tuple[str, str]]:

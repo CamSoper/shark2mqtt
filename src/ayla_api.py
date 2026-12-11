@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from urllib.parse import urlparse
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -190,6 +191,11 @@ def debug_dump_mard_structure(
         )
 
 
+# How often an Offline, stale Ayla record gets its properties re-read in
+# AYLA_MERGE mode, in case the robot has started reporting.
+STALE_RECHECK_SECONDS = 3600
+
+
 class AylaApi:
     """Async client for the Ayla Networks IoT API."""
 
@@ -209,6 +215,8 @@ class AylaApi:
         # Ayla MARD per datapoint URL (and which robot it belongs to).
         self._mard_cache: dict[str, MardData] = {}
         self._mard_dsn: dict[str, str] = {}
+        # dsn -> monotonic time its properties last showed it stale.
+        self._stale_checked: dict[str, float] = {}
 
     async def _get_session(self) -> aiohttp.ClientSession:
         if self._session is None or self._session.closed:
@@ -414,20 +422,35 @@ class AylaApi:
         """Fetch all devices with their properties.
 
         skip_offline: don't fetch properties (or the MARD) for robots Ayla
-        lists as offline. AYLA_MERGE drops those anyway, and on a migrated
-        account that's most of them (SHK-10).
+        lists as offline and that were found stale within the last
+        STALE_RECHECK_SECONDS. AYLA_MERGE drops those anyway, and on a
+        migrated account that's most of them (SHK-10). The flag alone
+        isn't enough to skip on: a working robot can read Offline too
+        (issue #74), and only its properties show that it's reporting.
         """
         raw_devices = await self.list_devices()
         vacuums = []
+        now = time.monotonic()
 
         for device_data in raw_devices:
             vacuum = SharkVacuum(device_data)
-            if skip_offline and not vacuum.is_online:
+            checked = self._stale_checked.get(vacuum.dsn)
+            if (
+                skip_offline and not vacuum.is_online
+                and checked is not None and now - checked < STALE_RECHECK_SECONDS
+            ):
                 vacuums.append(vacuum)
                 continue
             try:
                 props = await self.get_device_properties(vacuum.dsn)
                 vacuum.update_properties(props)
+                if vacuum.is_reachable:
+                    self._stale_checked.pop(vacuum.dsn, None)
+                else:
+                    self._stale_checked[vacuum.dsn] = now
+                    if skip_offline:
+                        vacuums.append(vacuum)
+                        continue
 
                 # Parse room list from GET_Robot_Room_List
                 room_list = vacuum._properties.get("GET_Robot_Room_List", "")
@@ -462,8 +485,10 @@ class AylaApi:
                     }
                     logger.debug(
                         "Ayla shadow dump for %s (%s): "
+                        "connection_status=%r, last_reported_at=%s, "
                         "GET_Robot_Room_List=%r, parsed_floor_id=%r, parsed_rooms=%r",
                         vacuum.product_name, vacuum.dsn,
+                        vacuum.connection_status, vacuum.last_reported_at,
                         vacuum._properties.get("GET_Robot_Room_List"),
                         vacuum.floor_id, vacuum.rooms,
                     )
