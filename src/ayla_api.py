@@ -241,6 +241,8 @@ class AylaApi:
 
         POST {login_url}/api/v1/token_sign_in
         """
+        if not self._region.has_ayla:
+            raise SharkAuthError("Ayla is not available in this region")
         url = f"{self._region.ayla_login_url}/api/v1/token_sign_in"
         payload = {
             "app_id": self._region.ayla_app_id,

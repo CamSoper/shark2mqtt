@@ -16,6 +16,7 @@ from aiomqtt.exceptions import MqttConnectError
 
 from .ayla_api import AylaApi, MardData, debug_dump_mard_structure, parse_mard
 from .config import Settings
+from .const import REGIONS
 from .exc import SharkAuthError
 from .map_render import render_map_svg
 from .mqtt_client import MqttClient
@@ -517,7 +518,9 @@ async def poll_loop(
             # browser login or a refresh grant halfway could waste a login
             # or lose a rotated refresh token. Let it finish on its own.
             await asyncio.shield(auth.ensure_authenticated())
-            if ayla_prefetch is not None:
+            # Skegox-only regions (apac) have no Ayla backend at all.
+            has_ayla = REGIONS[config.shark_region].has_ayla
+            if ayla_prefetch is not None and has_ayla:
                 await ayla_prefetch.ensure(ayla_api)
 
             # --- Skegox devices (primary) ---
@@ -584,10 +587,17 @@ async def poll_loop(
                 # migrated keep stale Ayla records. Merge users still get
                 # their Ayla-only robots, filtered against the known ones.
                 skegox_snds |= known_skegox
-            use_ayla = config.ayla_merge or (skegox_ok and not skegox_snds)
-            if skegox_snds and not config.ayla_merge:
+            use_ayla = has_ayla and (
+                config.ayla_merge or (skegox_ok and not skegox_snds)
+            )
+            if has_ayla and skegox_snds and not config.ayla_merge:
                 if first_poll:
                     logger.info("Using skegox API, skipping Ayla")
+            if first_poll and config.ayla_merge and not has_ayla:
+                logger.warning(
+                    "AYLA_MERGE is set, but region %s has no Ayla backend; ignoring it",
+                    config.shark_region,
+                )
             if use_ayla:
                 try:
                     # In merge mode, offline Ayla robots are dropped below
@@ -686,7 +696,7 @@ async def run(config: Settings) -> None:
                 all_devices.append(SharkVacuum.from_skegox(d))
 
             # Fall back to Ayla only when skegox has no devices
-            if not all_devices:
+            if not all_devices and REGIONS[config.shark_region].has_ayla:
                 all_devices = await ayla_api.get_devices()
 
             logger.info(
