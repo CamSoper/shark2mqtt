@@ -591,6 +591,11 @@ async def poll_loop(
             if has_ayla and skegox_snds and not config.ayla_merge:
                 if first_poll:
                     logger.info("Using skegox API, skipping Ayla")
+            if first_poll and config.ayla_merge and not has_ayla:
+                logger.warning(
+                    "AYLA_MERGE is set, but region %s has no Ayla backend; ignoring it",
+                    config.shark_region,
+                )
             if use_ayla:
                 try:
                     # In merge mode, offline Ayla robots are dropped below

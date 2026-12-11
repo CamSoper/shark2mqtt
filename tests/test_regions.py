@@ -95,7 +95,7 @@ class TestApacPollLoop:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("ayla_merge", [False, True])
-    async def test_poll_never_calls_ayla(self, ayla_merge):
+    async def test_poll_never_calls_ayla(self, ayla_merge, caplog):
         import asyncio
 
         from src.main import AylaPrefetch, poll_loop
@@ -118,3 +118,5 @@ class TestApacPollLoop:
         api.get_all_devices.assert_awaited()
         ayla_api.get_devices.assert_not_awaited()
         assert prefetch.attempts == 0
+        warned = "AYLA_MERGE is set" in caplog.text
+        assert warned is ayla_merge
