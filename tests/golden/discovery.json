@@ -380,6 +380,43 @@
       },
       "retain": true
     },
+    "homeassistant/binary_sensor/shark2mqtt_SND_TEST_mission_complete/config": {
+      "payload": {
+        "availability": [
+          {
+            "payload_available": "online",
+            "payload_not_available": "offline",
+            "topic": "shark2mqtt/SND_TEST/available"
+          },
+          {
+            "payload_available": "online",
+            "payload_not_available": "offline",
+            "topic": "shark2mqtt/status",
+            "value_template": "{{ 'offline' if value_json.state == 'offline' else 'online' }}"
+          }
+        ],
+        "availability_mode": "all",
+        "device": {
+          "identifiers": [
+            "shark2mqtt_SND_TEST"
+          ],
+          "manufacturer": "SharkNinja",
+          "model": "UR2850ZEUS",
+          "name": "SharkVac",
+          "sw_version": ""
+        },
+        "entity_category": "diagnostic",
+        "icon": "mdi:flag-checkered",
+        "name": "Mission Complete",
+        "object_id": "sharkvac_mission_complete",
+        "payload_off": false,
+        "payload_on": true,
+        "state_topic": "shark2mqtt/SND_TEST/attributes",
+        "unique_id": "shark2mqtt_SND_TEST_mission_complete",
+        "value_template": "{{ value_json.mission_complete }}"
+      },
+      "retain": true
+    },
     "homeassistant/binary_sensor/shark2mqtt_SND_TEST_recommend_randr/config": {
       "payload": {
         "availability": [

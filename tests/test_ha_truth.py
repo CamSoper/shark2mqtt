@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -214,6 +215,166 @@ async def test_cloud_offline_robot_goes_unavailable_after_two_polls():
     assert availability() == "online"
     attrs = [p for t, p, _ in calls if t.endswith("/attributes")][-1]
     assert attrs["cloud_online"] is True
+
+
+# --- Issue #74: Ayla says Offline but the robot is reporting -------------------
+
+
+def ayla_props(reported_ago: timedelta | None, set_ago: timedelta | None = None) -> list:
+    def stamp(ago):
+        if ago is None:
+            return "null"
+        return (datetime.now(timezone.utc) - ago).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    return [
+        {"property": {"name": "GET_RSSI", "value": -54, "data_updated_at": stamp(reported_ago)}},
+        {"property": {"name": "GET_Battery_Capacity", "value": 100, "data_updated_at": "null"}},
+        {"property": {"name": "SET_Operating_Mode", "value": 3, "data_updated_at": stamp(set_ago)}},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_ayla_offline_flag_with_fresh_data_stays_available():
+    client, calls = capture_client()
+    robot = ayla_robot(online=False)
+    robot.update_properties(ayla_props(timedelta(minutes=10)))
+    assert robot.is_online is False and robot.is_reachable is True
+    for _ in range(3):
+        await client.publish_state(robot)
+    assert [p for t, p, _ in calls if t.endswith("/available")] == ["online"] * 3
+    # The attribute stays the cloud's raw flag.
+    assert [p for t, p, _ in calls if t.endswith("/attributes")][-1]["cloud_online"] is False
+
+
+@pytest.mark.asyncio
+async def test_ayla_offline_flag_with_stale_data_goes_unavailable():
+    client, calls = capture_client()
+    robot = ayla_robot(online=False)
+    # A record left behind by a migration: old reports, but a command we
+    # sent last minute stamped a SET_ property. That must not count.
+    robot.update_properties(ayla_props(timedelta(days=400), set_ago=timedelta(minutes=1)))
+    assert robot.is_reachable is False
+    await client.publish_state(robot)
+    await client.publish_state(robot)
+    assert [p for t, p, _ in calls if t.endswith("/available")] == ["online", "offline"]
+
+
+def test_ayla_offline_flag_without_timestamps_is_unreachable():
+    robot = ayla_robot(online=False)
+    robot.update_properties(ayla_props(None))
+    assert robot.last_reported_at is None and robot.is_reachable is False
+    robot.update_properties([{"property": {"name": "GET_RSSI", "data_updated_at": "garbage"}}])
+    assert robot.is_reachable is False
+
+
+def test_future_timestamp_is_not_evidence():
+    robot = ayla_robot(online=False)
+    robot.last_reported_at = datetime.now(timezone.utc) + timedelta(days=30)
+    assert robot.is_reachable is False
+
+
+def test_dead_ayla_robot_doesnt_fast_poll_on_a_stale_cleaning_state():
+    """Reachable for 24 h, but "busy" needs a report in the last 15 min."""
+    robot = ayla_robot(online=False)
+    robot.update_properties(ayla_props(timedelta(hours=20)))
+    robot._properties["GET_Operating_Mode"] = 2
+    assert robot.is_reachable and robot.ha_state == "cleaning"
+    assert _wants_fast_poll(robot) is False
+    robot.update_properties(ayla_props(timedelta(minutes=2)))
+    assert _wants_fast_poll(robot) is True
+
+
+@pytest.mark.asyncio
+async def test_merge_mode_reads_an_offline_robots_properties_before_skipping(tmp_path):
+    """skip_offline used to skip on the flag alone, so a working Ayla-only
+    robot listed Offline never got the property fetch that proves it's
+    alive. Stale ones are still skipped, after one fetch an hour."""
+    api = AylaApi(settings(token_dir=str(tmp_path)), MagicMock())
+    api.list_devices = AsyncMock(return_value=[
+        {"dsn": "LIVE", "connection_status": "Offline"},
+        {"dsn": "STALE", "connection_status": "Offline"},
+    ])
+    props = {"LIVE": ayla_props(timedelta(minutes=5)), "STALE": ayla_props(timedelta(days=400))}
+    api.get_device_properties = AsyncMock(side_effect=lambda dsn: props[dsn])
+    api._fetch_mard = AsyncMock(return_value=SimpleNamespace(name_map={}, rooms=[], floor_id=None))
+
+    first = await api.get_devices(skip_offline=True)
+    assert [d.dsn for d in main_mod._ayla_only_devices(first, {"SND1"})] == ["LIVE"]
+    assert api.get_device_properties.await_count == 2
+    api._fetch_mard.assert_awaited_once()  # not for the stale one
+
+    await api.get_devices(skip_offline=True)
+    fetched = [c.args[0] for c in api.get_device_properties.await_args_list[2:]]
+    assert fetched == ["LIVE"]  # the stale verdict is remembered
+
+
+# --- Skegox: short disconnects aren't "offline" -------------------------------
+
+
+def skegox_dropped(ago: timedelta | None) -> SharkVacuum:
+    raw = make_skegox_device(connected=False)
+    if ago is not None:
+        stamp = (datetime.now(timezone.utc) - ago).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+        raw["connectivityStatus"]["lastDisconnectedAt"] = stamp
+    return SharkVacuum.from_skegox(raw)
+
+
+@pytest.mark.asyncio
+async def test_skegox_reconnect_blip_stays_available():
+    client, calls = capture_client()
+    for _ in range(3):
+        await client.publish_state(skegox_dropped(timedelta(minutes=6)))
+    assert [p for t, p, _ in calls if t.endswith("/available")] == ["online"] * 3
+    assert [p for t, p, _ in calls if t.endswith("/attributes")][-1]["cloud_online"] is False
+
+
+@pytest.mark.asyncio
+async def test_skegox_long_disconnect_goes_unavailable():
+    client, calls = capture_client()
+    for _ in range(2):
+        await client.publish_state(skegox_dropped(timedelta(hours=2)))
+    assert [p for t, p, _ in calls if t.endswith("/available")] == ["online", "offline"]
+
+
+def test_skegox_disconnect_without_a_time_is_offline_as_before():
+    assert skegox_dropped(None).is_reachable is False
+
+
+def test_fresh_timestamps_dont_rescue_a_skegox_robot():
+    off = vac(connected=False)
+    off.last_reported_at = datetime.now(timezone.utc)
+    assert off.is_reachable is False
+    assert vac(connected=True).is_reachable is True
+
+
+def test_ayla_merge_keeps_reporting_robot_and_drops_stale_one():
+    live, stale = ayla_robot("AC1", online=False), ayla_robot("AC2", online=False)
+    live.update_properties(ayla_props(timedelta(hours=1)))
+    stale.update_properties(ayla_props(timedelta(days=400)))
+    kept = main_mod._ayla_only_devices([live, stale], {"SND1"})
+    assert [d.dsn for d in kept] == ["AC1"]
+
+
+# --- Issue #64: MissionComplete as a raw attribute ----------------------------
+
+
+@pytest.mark.parametrize("raw, want", [
+    (True, True), (False, False), (1, True), (0, False), ("yes", None), (7, None),
+])
+def test_mission_complete_attribute(raw, want):
+    device = make_skegox_device()
+    device["shadow"]["properties"]["reported"]["MissionComplete"] = {"value": raw}
+    attrs = SharkVacuum.from_skegox(device).to_attributes_payload()
+    assert attrs.get("mission_complete") is want
+    assert ("mission_complete" in attrs) is (want is not None)
+
+
+def test_mission_complete_absent_adds_nothing_and_never_drives_state():
+    plain = vac()
+    assert "mission_complete" not in plain.to_attributes_payload()
+    # UR2850 reads MissionComplete=True in the middle of a mop run.
+    mopping = make_ur2850("cleaning_wet")
+    assert mopping.mission_complete is True and mopping.ha_state == "cleaning"
 
 
 # --- SHK-13 ------------------------------------------------------------------

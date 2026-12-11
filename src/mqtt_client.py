@@ -107,6 +107,12 @@ _ATTRIBUTE_ENTITIES: tuple[_EntitySpec, ...] = (
     _EntitySpec("binary_sensor", "job_active", "Job Active", "{{ value_json.job_active }}", {
         "device_class": "running", **_DIAG,
     }, when=lambda d: d.job_active is not None),
+    # The robot's raw flag, on models that report it (issue #64).
+    _EntitySpec(
+        "binary_sensor", "mission_complete", "Mission Complete",
+        "{{ value_json.mission_complete }}", {**_DIAG, "icon": "mdi:flag-checkered"},
+        when=lambda d: d.mission_complete is not None,
+    ),
 )
 
 
@@ -323,6 +329,7 @@ class MqttClient:
                 "has_wet_dry": device.has_wet_dry,
                 "has_sys_st": device.sys_st is not None,
                 "has_job": device.job_active is not None,
+                "has_mission": device.mission_complete is not None,
             },
             sort_keys=True,
         )
@@ -529,9 +536,10 @@ class MqttClient:
         error is detected (error_code transitions from 0 to non-zero).
         """
         dsn = device.dsn
-        # The cloud's own connectivity flag (SHK-9). Two polls in a row,
-        # so a single blip doesn't flap every entity to unavailable.
-        if device.is_online:
+        # The cloud's own connectivity flag (SHK-9), or recent data from an
+        # Ayla robot (issue #74). Two polls in a row, so a single blip
+        # doesn't flap every entity to unavailable.
+        if device.is_reachable:
             self._offline_polls.pop(dsn, None)
         else:
             self._offline_polls[dsn] = self._offline_polls.get(dsn, 0) + 1

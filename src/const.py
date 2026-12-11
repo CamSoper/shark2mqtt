@@ -150,6 +150,7 @@ PROP_GET_OPERATING_MODE_EX = "GET_Operating_Mode_Ex"
 # trigger while a job exists, or the bare string "*" when there is none.
 PROP_GET_AREAS_TO_CLEAN_V3 = "GET_AreasToClean_V3"
 PROP_GET_RECHARGING_TO_RESUME = "GET_RechargingToResume"
+PROP_GET_MISSION_COMPLETE = "GET_MissionComplete"
 
 # Write properties (used with POST /datapoints.json)
 PROP_SET_OPERATING_MODE = "SET_Operating_Mode"

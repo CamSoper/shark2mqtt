@@ -1,6 +1,6 @@
 # Tests and checks only; not installed in the image.
 -r requirements.txt
-pytest>=8.0,<9
-pytest-asyncio>=0.24,<1
-pytest-cov>=6,<8
+pytest>=9.2.0,<10
+pytest-asyncio>=1.5.0,<2
+pytest-cov>=7.1.0,<8
 pip-audit==2.10.1
