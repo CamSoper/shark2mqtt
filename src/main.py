@@ -287,8 +287,10 @@ def _ayla_only_devices(
     """Ayla robots that skegox doesn't already report (AYLA_MERGE).
 
     Migrated robots usually keep a stale Ayla record, so a robot is skipped
-    when its battery serial maps to a skegox device, and also when Ayla
-    reports it offline (migrated robots read Offline there, issue #48).
+    when its battery serial maps to a skegox device, and also when it is
+    unreachable: Ayla lists it Offline and it hasn't reported anything
+    lately (migrated robots read Offline there, issue #48; working ones
+    sometimes do too, issue #74).
     Without both checks, those stale records would show up in Home
     Assistant as duplicate vacuums.
     """
@@ -352,7 +354,7 @@ def _wants_fast_poll(device: SharkVacuum) -> bool:
     a cloud-offline robot or a missing Operating_Mode used to keep fast
     polling on for hours (SHK-7).
     """
-    if not device.is_reachable:
+    if not device.is_live:
         return False
     return device.ha_state in _ACTIVE_STATES or bool(device.job_active)
 
