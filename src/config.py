@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings
 
 
@@ -20,6 +20,12 @@ class Settings(BaseSettings):
     mqtt_username: str | None = None
     mqtt_password: str | None = None
     mqtt_prefix: str = "shark2mqtt"
+    # TLS to the broker (SHK-21). Off by default, as before. Setting a CA
+    # file turns it on too. MQTT_TLS_INSECURE skips certificate checks
+    # (self-signed brokers); it means nothing without TLS.
+    mqtt_tls: bool = False
+    mqtt_ca_cert: str | None = None
+    mqtt_tls_insecure: bool = False
 
     # SharkNinja cloud (skegox)
     shark_household_id: str | None = None
@@ -60,7 +66,16 @@ class Settings(BaseSettings):
 
     # Operation modes
     auth_once: bool = False
+    # Accepted but does nothing (kept so existing configs that set
+    # OFFLINE keep starting).
     offline: bool = False
+
+    @field_validator("mqtt_ca_cert")
+    @classmethod
+    def _ca_cert_exists(cls, v: str | None) -> str | None:
+        if v and not Path(v).is_file():
+            raise ValueError(f"MQTT_CA_CERT file not found: {v}")
+        return v or None
 
     model_config = {
         "env_file": ".env",

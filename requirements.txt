@@ -1,8 +1,9 @@
-aiohttp>=3.9,<4
-aiomqtt>=2.0,<3
-patchright>=1.58
-pydantic>=2.0,<3
-pydantic-settings>=2.0,<3
-tenacity>=8.0,<10
-pytest>=8.0,<9
-pytest-asyncio>=0.24,<1
+# What ships in the image. Direct dependencies are pinned exactly (their own
+# dependencies aren't); Dependabot proposes updates.
+# patchright pins the Chromium build used for the Shark login.
+aiohttp==3.14.5
+aiomqtt==2.5.1
+patchright==1.64.4
+pydantic==2.14.4
+pydantic-settings==2.16.4
+tenacity==9.2.1

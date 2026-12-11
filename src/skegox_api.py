@@ -11,13 +11,14 @@ import json
 import logging
 import secrets
 import time
-from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
 import aiohttp
 
-from .const import REGIONS
-from .exc import AylaApiError, SharkAuthError
+from .commands import command_property, level_value
+from .const import REGIONS, RegionConfig
+from .http_util import read_capped
+from .exc import SharkAuthError, SkegoxApiError
 
 if TYPE_CHECKING:
     from .config import Settings
@@ -25,19 +26,36 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# A "no household" answer is re-checked this often (it could be a glitch
+# or a migration in progress).
+NO_HOUSEHOLD_RECHECK_SECONDS = 3600
+# How long the polled device roster is reused. A robot added in the Shark
+# app can take up to this long to appear.
+DEVICE_LIST_TTL_SECONDS = 3600
+
 SKEGOX_CALLER = "ENDUSER_MOBILEAPP"
 
 
 class SkegoxApi:
     """Async client for the SharkNinja cloud API."""
 
-    def __init__(self, config: Settings, auth: SharkAuth) -> None:
+    def __init__(
+        self, config: Settings, auth: SharkAuth, *,
+        session: aiohttp.ClientSession | None = None,
+        region: RegionConfig | None = None,
+    ) -> None:
+        # session/region: seams for tests (a loopback server).
         self._config = config
         self._auth = auth
-        self._region = REGIONS[config.shark_region]
-        self._session: aiohttp.ClientSession | None = None
+        self._region = region or REGIONS[config.shark_region]
+        self._session: aiohttp.ClientSession | None = session
         self._household_id: str | None = None
         self._user_id: str | None = None
+        self._no_household = False
+        self._no_household_at = 0.0
+        self.last_failed: set[str] = set()
+        self._device_list: list[dict[str, Any]] | None = None
+        self._device_list_at = 0.0
 
     async def _get_session(self) -> aiohttp.ClientSession:
         if self._session is None or self._session.closed:
@@ -70,22 +88,25 @@ class SkegoxApi:
         """Make an authenticated request to the skegox API."""
         session = await self._get_session()
         url = f"{self._region.skegox_base}{path}"
+        used_token = self._auth.id_token
         headers = self._headers()
 
         async with session.request(method, url, headers=headers, **kwargs) as resp:
             if resp.status == 401:
                 # Token expired — refresh and retry
                 logger.warning("Skegox 401 — refreshing auth")
-                await self._auth.ensure_authenticated(force_refresh=True)
+                await self._auth.ensure_authenticated(
+                    force_refresh=True, stale_token=used_token,
+                )
                 headers = self._headers()
                 async with session.request(method, url, headers=headers, **kwargs) as retry:
                     if retry.status >= 300:
                         text = await retry.text()
-                        raise AylaApiError(f"Skegox error ({retry.status}): {text}")
+                        raise SkegoxApiError(f"Skegox error ({retry.status}): {text}")
                     return await retry.json()
             if resp.status >= 300:
                 text = await resp.text()
-                raise AylaApiError(f"Skegox error ({resp.status}): {text}")
+                raise SkegoxApiError(f"Skegox error ({resp.status}): {text}")
             return await resp.json()
 
     # --- Device discovery ---
@@ -116,97 +137,41 @@ class SkegoxApi:
                 self._household_id = households[0]
                 logger.info("Discovered household ID: %s", self._household_id)
             else:
-                raise SharkAuthError(
-                    "No households found for user. Is a Shark device registered?"
-                )
+                # A pure-Ayla account has no skegox household. That isn't
+                # an auth failure: report no robots so the Ayla fallback
+                # runs (SHK-8).
+                logger.info("No skegox household for this account; skegox has no robots")
+                self._no_household = True
+                self._no_household_at = time.monotonic()
 
-    async def auto_discover_household(self) -> str | None:
-        """Auto-discover household ID by querying Ayla for a device SND,
-        then probing skegox with common household ID patterns.
+    async def list_devices(self, max_age: float = 0) -> list[dict[str, Any]]:
+        """List all devices for the user.
 
-        Returns the household ID if found, or None.
+        max_age: reuse the last list if it's younger than this many seconds.
+        The roster barely changes, so polling uses DEVICE_LIST_TTL_SECONDS
+        instead of asking every poll (SHK-10).
         """
-        if not self._region.has_ayla:
-            return None
-        # Get a SND from Ayla
-        session = await self._get_session()
-        id_token = self._auth.id_token
-        if not id_token:
-            return None
-
-        try:
-            async with session.post(
-                f"{self._region.ayla_login_url}/api/v1/token_sign_in",
-                json={
-                    "app_id": self._region.ayla_app_id,
-                    "app_secret": self._region.ayla_app_secret,
-                    "token": id_token,
-                },
-            ) as resp:
-                if resp.status >= 300:
-                    return None
-                ayla_data = await resp.json()
-
-            ayla_headers = {"Authorization": f"auth_token {ayla_data['access_token']}"}
-
-            async with session.get(
-                f"{self._region.ayla_device_url}/apiv1/devices.json",
-                headers=ayla_headers,
-            ) as resp:
-                devices = await resp.json()
-
-            # Get SND from first device
-            for d in devices:
-                dev = d.get("device", {})
-                dsn = dev.get("dsn", "")
-                async with session.get(
-                    f"{self._region.ayla_device_url}/apiv1/dsns/{dsn}/properties.json",
-                    headers=ayla_headers,
-                ) as resp:
-                    if resp.status >= 300:
-                        continue
-                    props = await resp.json()
-
-                for p in props:
-                    prop = p.get("property", {})
-                    if prop.get("name") == "GET_Battery_Serial_Num":
-                        bsn = prop.get("value", "")
-                        if "-" in bsn:
-                            snd = bsn.split("-")[-1]
-                            # Now get the household from skegox
-                            # The HAR showed householdsEndUser/{hh}/users/{uid}
-                            # returns items with householdId. But we need hh.
-                            # Try: the household ID format is a ULID.
-                            # We can try to query the device directly on skegox
-                            # using a wildcard... no, API doesn't support that.
-                            #
-                            # Actually: let's just log the SND and tell the user
-                            # to check the Shark app or HAR capture.
-                            logger.info(
-                                "Found device SND: %s (DSN: %s). "
-                                "Household ID must be obtained from the SharkClean app "
-                                "or a network traffic capture.",
-                                snd, dsn,
-                            )
-                            return None
-
-        except Exception:
-            logger.debug("Auto-discover failed", exc_info=True)
-        return None
-
-    async def list_devices(self) -> list[dict[str, Any]]:
-        """List all devices for the user."""
+        if (
+            max_age > 0
+            and self._device_list is not None
+            and time.monotonic() - self._device_list_at < max_age
+        ):
+            return self._device_list
         if not self._user_id or not self._household_id:
             await self.discover()
 
         path = f"/devicesEndUserController/{self._household_id}/users/{self._user_id}"
         data = await self._request("GET", path)
         items = data.get("items", data) if isinstance(data, dict) else data
-        return items if isinstance(items, list) else [items]
+        items = items if isinstance(items, list) else [items]
+        self._device_list = items
+        self._device_list_at = time.monotonic()
+        return items
 
     def set_household(self, household_id: str) -> None:
         """Set the household ID."""
         self._household_id = household_id
+        self._device_list = None
 
     async def get_device(self, snd: str) -> dict[str, Any]:
         """Get full device state including shadow, telemetry, connectivity."""
@@ -216,14 +181,37 @@ class SkegoxApi:
         return await self._request("GET", path)
 
     async def get_all_devices(self) -> list[dict[str, Any]]:
-        """Get full state for all devices."""
-        device_list = await self.list_devices()
+        """Get full state for all devices.
+
+        One robot's failed fetch no longer fails the lot: its id goes in
+        `last_failed` and the rest are returned (SHK-8).
+        """
+        self.last_failed = set()
+        if (
+            not self._household_id
+            and self._no_household
+            and time.monotonic() - self._no_household_at < NO_HOUSEHOLD_RECHECK_SECONDS
+        ):
+            return []
+        if not self._user_id or not self._household_id:
+            await self.discover()
+            if not self._household_id:
+                return []
+        device_list = await self.list_devices(max_age=DEVICE_LIST_TTL_SECONDS)
         devices = []
         for dev in device_list:
             snd = dev.get("deviceId", dev.get("snd"))
-            if snd:
-                full = await self.get_device(snd)
-                devices.append(full)
+            if not snd:
+                continue
+            try:
+                devices.append(await self.get_device(snd))
+            except SharkAuthError:
+                raise
+            except Exception:
+                logger.warning("Skegox fetch failed for device %s", snd, exc_info=True)
+                self.last_failed.add(snd)
+                # Maybe it was removed: re-read the roster next poll.
+                self._device_list = None
         return devices
 
     async def fetch_property_file(
@@ -266,6 +254,8 @@ class SkegoxApi:
             return None
         try:
             session = await self._get_session()
+            if not isinstance(presigned, str) or not presigned.startswith("https://"):
+                return None
             async with session.get(presigned) as resp:
                 if resp.status >= 300:
                     logger.debug(
@@ -273,7 +263,7 @@ class SkegoxApi:
                         snd, property_name, resp.status,
                     )
                     return None
-                return await resp.read()
+                return await read_capped(resp)
         except Exception:
             logger.debug(
                 "Presigned URL fetch failed for %s/%s",
@@ -296,25 +286,16 @@ class SkegoxApi:
 
     async def send_command(self, snd: str, command: str) -> None:
         """Send a vacuum command (start, stop, pause, return, locate, mop)."""
-        command_map = {
-            "start": ("Operating_Mode", 2),
-            "stop": ("Operating_Mode", 0),
-            "pause": ("Operating_Mode", self._config.pause_operating_mode),
-            "return_to_base": ("Operating_Mode", 3),
-            "locate": ("Find_Device", 1),
-            "mop": ("Operating_Mode", 7),
-            "vacuum_and_mop": ("Operating_Mode", 8),
-        }
-        if command not in command_map:
+        entry = command_property(command, self._config.pause_operating_mode)
+        if entry is None:
             logger.warning("Unknown command: %s", command)
             return
-        prop, val = command_map[command]
+        prop, val = entry
         await self.set_desired_property(snd, prop, val)
 
     async def set_fan_speed(self, snd: str, speed: str) -> None:
         """Set vacuum fan speed (eco, normal, max)."""
-        speed_map = {"eco": 0, "normal": 1, "max": 2}
-        val = speed_map.get(speed.lower())
+        val = level_value(speed)
         if val is None:
             logger.warning("Unknown fan speed: %s", speed)
             return
@@ -328,8 +309,7 @@ class SkegoxApi:
         (RV2820YEUS). Only applies to devices with a mop tank — devices
         without Flow_Mode in their shadow will just no-op the PATCH.
         """
-        speed_map = {"eco": 0, "normal": 1, "max": 2}
-        val = speed_map.get(level.lower())
+        val = level_value(level)
         if val is None:
             logger.warning("Unknown water flow level: %s", level)
             return

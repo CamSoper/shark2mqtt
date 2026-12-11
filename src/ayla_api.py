@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import logging
+from urllib.parse import urlparse
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -19,9 +20,8 @@ from tenacity import (
     wait_exponential,
 )
 
+from .commands import command_property, level_value
 from .const import (
-    POWER_MODE_BY_NAME,
-    PROP_SET_FIND_DEVICE,
     PROP_SET_FLOW_MODE,
     PROP_SET_OPERATING_MODE,
     PROP_SET_POWER_MODE,
@@ -30,6 +30,7 @@ from .const import (
     RegionConfig,
 )
 from .exc import AylaApiError, SharkAuthError
+from .http_util import read_capped
 from .shark_device import SharkVacuum
 
 if TYPE_CHECKING:
@@ -192,13 +193,22 @@ def debug_dump_mard_structure(
 class AylaApi:
     """Async client for the Ayla Networks IoT API."""
 
-    def __init__(self, config: Settings, auth: SharkAuth) -> None:
-        self._region: RegionConfig = REGIONS[config.shark_region]
+    def __init__(
+        self, config: Settings, auth: SharkAuth, *,
+        session: aiohttp.ClientSession | None = None,
+        region: RegionConfig | None = None,
+    ) -> None:
+        # session/region: seams for tests (a loopback server).
+        self._region: RegionConfig = region or REGIONS[config.shark_region]
+        self._pause_operating_mode = int(getattr(config, "pause_operating_mode", 1))
         self._auth = auth
         self._access_token: str | None = None
         self._refresh_token: str | None = None
         self._token_expiry: datetime | None = None
-        self._session: aiohttp.ClientSession | None = None
+        self._session: aiohttp.ClientSession | None = session
+        # Ayla MARD per datapoint URL (and which robot it belongs to).
+        self._mard_cache: dict[str, MardData] = {}
+        self._mard_dsn: dict[str, str] = {}
 
     async def _get_session(self) -> aiohttp.ClientSession:
         if self._session is None or self._session.closed:
@@ -294,6 +304,9 @@ class AylaApi:
         if not self._access_token and self._auth.ayla_access_token:
             self._access_token = self._auth.ayla_access_token
             self._refresh_token = self._auth.ayla_refresh_token
+            # Reuse the saved expiry so a restart doesn't refresh a token
+            # that is still good.
+            self._token_expiry = self._auth.ayla_token_expiry
 
         if self.token_expiring_soon:
             try:
@@ -307,7 +320,9 @@ class AylaApi:
                 except SharkAuthError:
                     # Stale Auth0 id_token — force refresh and retry
                     logger.warning("Ayla sign-in 401, forcing Auth0 refresh")
-                    id_token = await self._auth.ensure_authenticated(force_refresh=True)
+                    id_token = await self._auth.ensure_authenticated(
+                        force_refresh=True, stale_token=id_token,
+                    )
                     await self.sign_in(id_token)
 
     @property
@@ -321,6 +336,8 @@ class AylaApi:
         wait=wait_exponential(multiplier=1, min=2, max=60),
         stop=stop_after_attempt(3),
         before_sleep=before_sleep_log(logger, logging.WARNING),
+        # Callers get the real error, not tenacity's RetryError.
+        reraise=True,
     )
     async def _request(
         self, method: str, url: str, **kwargs: Any
@@ -335,7 +352,13 @@ class AylaApi:
             if resp.status == 401:
                 # Token expired mid-request — refresh and retry once
                 logger.warning("Ayla 401 — refreshing token")
-                await self.refresh_auth()
+                try:
+                    await self.refresh_auth()
+                except SharkAuthError:
+                    # Make the next call sign in again via Auth0 instead of
+                    # replaying a rejected token until its saved expiry.
+                    self._token_expiry = None
+                    raise
                 async with session.request(
                     method, url, headers=self._headers, **kwargs
                 ) as retry_resp:
@@ -387,13 +410,21 @@ class AylaApi:
         await self._request("POST", url, json=payload)
         logger.info("Set %s=%s on device %s", name, value, dsn)
 
-    async def get_devices(self) -> list[SharkVacuum]:
-        """Fetch all devices with their properties."""
+    async def get_devices(self, skip_offline: bool = False) -> list[SharkVacuum]:
+        """Fetch all devices with their properties.
+
+        skip_offline: don't fetch properties (or the MARD) for robots Ayla
+        lists as offline. AYLA_MERGE drops those anyway, and on a migrated
+        account that's most of them (SHK-10).
+        """
         raw_devices = await self.list_devices()
         vacuums = []
 
         for device_data in raw_devices:
             vacuum = SharkVacuum(device_data)
+            if skip_offline and not vacuum.is_online:
+                vacuums.append(vacuum)
+                continue
             try:
                 props = await self.get_device_properties(vacuum.dsn)
                 vacuum.update_properties(props)
@@ -473,29 +504,63 @@ class AylaApi:
         property value; fetching that returns JSON with a `file` field
         pointing to the real content. Returns None on any failure.
         """
-        if not isinstance(dp_url, str) or not dp_url.startswith("http"):
+        if not self._is_ayla_url(dp_url):
+            # The datapoint URL comes from cloud data, and _request attaches
+            # our Ayla token: only ever send it to Ayla's own https host.
+            if isinstance(dp_url, str) and dp_url:
+                logger.warning("Ignoring datapoint URL outside the Ayla API: %.80s", dp_url)
             return None
         try:
             dp = await self._request("GET", dp_url)
             file_url = dp.get("datapoint", {}).get("file")
-            if not file_url:
+            if not isinstance(file_url, str) or not file_url.startswith("https://"):
                 return None
             session = await self._get_session()
             async with session.get(file_url) as resp:
-                return await resp.read()
+                if resp.status >= 300:
+                    return None
+                return await read_capped(resp)
         except Exception:
             logger.debug("File datapoint fetch failed for %s", dp_url, exc_info=True)
             return None
 
+    def _is_ayla_url(self, url: Any) -> bool:
+        if not isinstance(url, str):
+            return False
+        try:
+            parsed = urlparse(url)
+        except ValueError:
+            return False
+        host = parsed.hostname or ""
+        # Datapoint URLs can name an Ayla field host other than the region's
+        # device host, so allow any Ayla host, and nothing else.
+        return parsed.scheme == "https" and (
+            host == "aylanetworks.com" or host.endswith(".aylanetworks.com")
+        )
+
     async def _fetch_mard(
         self, vacuum: SharkVacuum,
     ) -> MardData:
-        """Fetch and parse Ayla Mobile_App_Room_Definition. See issue #4."""
+        """Fetch and parse Ayla Mobile_App_Room_Definition. See issue #4.
+
+        Cached by datapoint URL: the URL changes when the file does, so an
+        unchanged map costs nothing per poll (SHK-10).
+        """
         dp_url = vacuum._properties.get("Mobile_App_Room_Definition")
+        if isinstance(dp_url, str) and dp_url in self._mard_cache:
+            return self._mard_cache[dp_url]
         body = await self._fetch_file_datapoint(dp_url)
         if not body:
             return _EMPTY_MARD
-        return parse_mard(body, vacuum.product_name, vacuum.dsn, source="Ayla MARD")
+        mard = parse_mard(body, vacuum.product_name, vacuum.dsn, source="Ayla MARD")
+        if isinstance(dp_url, str):
+            # Keep one entry per robot: drop older URLs for this DSN.
+            for key in [k for k, v in self._mard_dsn.items() if v == vacuum.dsn]:
+                self._mard_cache.pop(key, None)
+                self._mard_dsn.pop(key, None)
+            self._mard_cache[dp_url] = mard
+            self._mard_dsn[dp_url] = vacuum.dsn
+        return mard
 
     async def _debug_dump_file_datapoints(self, vacuum: SharkVacuum) -> None:
         """DEBUG helper: fetch and log selected Ayla file-type datapoints.
@@ -559,27 +624,18 @@ class AylaApi:
 
     # --- Commands ---
 
-    _COMMAND_MAP: dict[str, tuple[str, int]] = {
-        "start": (PROP_SET_OPERATING_MODE, OperatingMode.START),
-        "stop": (PROP_SET_OPERATING_MODE, OperatingMode.STOP),
-        "pause": (PROP_SET_OPERATING_MODE, OperatingMode.PAUSE),
-        "return_to_base": (PROP_SET_OPERATING_MODE, OperatingMode.RETURN),
-        "locate": (PROP_SET_FIND_DEVICE, 1),
-        "vacuum_and_mop": (PROP_SET_OPERATING_MODE, OperatingMode.VACUUM_AND_MOP),
-    }
-
     async def send_command(self, dsn: str, command: str) -> None:
         """Send a command to the vacuum via Ayla property datapoint."""
-        entry = self._COMMAND_MAP.get(command)
+        entry = command_property(command, self._pause_operating_mode)
         if not entry:
             logger.warning("Unknown command: %s", command)
             return
         prop_name, value = entry
-        await self.set_device_property(dsn, prop_name, value)
+        await self.set_device_property(dsn, f"SET_{prop_name}", value)
 
     async def set_fan_speed(self, dsn: str, speed: str) -> None:
         """Set fan speed via Ayla property datapoint."""
-        mode = POWER_MODE_BY_NAME.get(speed)
+        mode = level_value(speed)
         if mode is None:
             logger.warning("Unknown fan speed: %s", speed)
             return
@@ -591,7 +647,7 @@ class AylaApi:
         Same 0/1/2 scale as Power_Mode; only applies to vac+mop combo
         models with Flow_Mode in their shadow.
         """
-        mode = POWER_MODE_BY_NAME.get(level)
+        mode = level_value(level)
         if mode is None:
             logger.warning("Unknown water flow level: %s", level)
             return

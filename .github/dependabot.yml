@@ -1,0 +1,36 @@
+# Monthly, one grouped PR per ecosystem, so updates arrive as a handful of
+# PRs rather than a stream (SHK-20).
+version: 2
+updates:
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: monthly
+    # Major versions are a deliberate upgrade, not a monthly chore.
+    ignore:
+      - dependency-name: '*'
+        update-types: ['version-update:semver-major']
+    groups:
+      python:
+        patterns: ['*']
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    # A new major can change inputs; the deploy job only runs on a release,
+    # so take those on purpose, not monthly.
+    ignore:
+      - dependency-name: '*'
+        update-types: ['version-update:semver-major']
+    groups:
+      actions:
+        patterns: ['*']
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: monthly
+    # Patch releases and digest refreshes only: a Python minor bump is a
+    # deliberate change (CI tests on 3.12).
+    ignore:
+      - dependency-name: python
+        update-types: ['version-update:semver-minor', 'version-update:semver-major']

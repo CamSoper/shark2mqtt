@@ -88,3 +88,33 @@ class TestApacRegion:
 
         with pytest.raises(SharkAuthError, match="not available"):
             await api.sign_in("some-id-token")
+
+
+class TestApacPollLoop:
+    """A skegox-only region never touches Ayla, whatever else is set."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("ayla_merge", [False, True])
+    async def test_poll_never_calls_ayla(self, ayla_merge):
+        import asyncio
+
+        from src.main import AylaPrefetch, poll_loop
+
+        config = Settings(
+            _env_file=None, shark_username="u", shark_password="p", mqtt_host="h",
+            shark_region="apac", ayla_merge=ayla_merge, poll_interval=60,
+        )
+        api, ayla_api, mqtt = AsyncMock(), AsyncMock(), AsyncMock()
+        api.get_all_devices.return_value = []  # would trigger the fallback
+        prefetch = AylaPrefetch({}, {})
+        task = asyncio.create_task(poll_loop(
+            api, ayla_api, mqtt, AsyncMock(), config, {}, {}, {}, asyncio.Event(),
+            ayla_prefetch=prefetch,
+        ))
+        await asyncio.sleep(0.05)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        api.get_all_devices.assert_awaited()
+        ayla_api.get_devices.assert_not_awaited()
+        assert prefetch.attempts == 0
