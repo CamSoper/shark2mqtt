@@ -460,8 +460,10 @@ class AylaApi:
                     }
                     logger.debug(
                         "Ayla shadow dump for %s (%s): "
+                        "connection_status=%r, last_reported_at=%s, "
                         "GET_Robot_Room_List=%r, parsed_floor_id=%r, parsed_rooms=%r",
                         vacuum.product_name, vacuum.dsn,
+                        vacuum.connection_status, vacuum.last_reported_at,
                         vacuum._properties.get("GET_Robot_Room_List"),
                         vacuum.floor_id, vacuum.rooms,
                     )

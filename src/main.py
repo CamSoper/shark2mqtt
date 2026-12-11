@@ -297,7 +297,7 @@ def _ayla_only_devices(
         snd = _ayla_snd(device)
         if device.dsn in skegox_snds or (snd and snd in skegox_snds):
             reason = "already on skegox"
-        elif not device.is_online:
+        elif not device.is_reachable:
             reason = "offline on Ayla"
         else:
             kept.append(device)
@@ -352,7 +352,7 @@ def _wants_fast_poll(device: SharkVacuum) -> bool:
     a cloud-offline robot or a missing Operating_Mode used to keep fast
     polling on for hours (SHK-7).
     """
-    if not device.is_online:
+    if not device.is_reachable:
         return False
     return device.ha_state in _ACTIVE_STATES or bool(device.job_active)
 

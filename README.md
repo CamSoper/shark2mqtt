@@ -155,7 +155,7 @@ Cloudflare's bot detection occasionally flags the automated browser on some host
 
 3. Start the service normally. It will use the saved refresh token and skip the browser flow entirely.
 
-If you always supply tokens this way, set `BROWSER_LOGIN=false` so the service never tries the automated login itself. When the token stops working it logs "Shark login needed" instead. Copy in a fresh `shark2mqtt_tokens.json` and restart.
+If you always supply tokens this way, set `BROWSER_LOGIN=false` so the service never tries the automated login itself. When the token stops working it logs "Shark login needed" instead. Copy in a fresh `shark2mqtt_tokens.json` and restart. [shark-token-saver](https://github.com/Heff2010/shark-token-saver) by [@Heff2010](https://github.com/Heff2010) is a companion app that makes that token file for you.
 
 The refresh token is long-lived, so once you have a working `shark2mqtt_tokens.json` the browser flow shouldn't be needed again unless SharkNinja revokes the session (e.g. after a password change).
 
@@ -213,12 +213,13 @@ The IDs above are what Home Assistant typically creates; it may name some entiti
 | `image.<name>_floor_plan` | Image | Floor plan: room outlines with names and areas |
 | `sensor.<name>_sys_st` | Sensor | Diagnostic: the robot's `sys_st` system status code (models that report `Operating_Mode_Ex` only) |
 | `binary_sensor.<name>_job_active` | Binary Sensor | Diagnostic: on while a clean job exists, including while paused (models that report `AreasToClean_V3` only) |
+| `binary_sensor.<name>_mission_complete` | Binary Sensor | Diagnostic: the robot's raw `MissionComplete` flag (models that report it only). On some models it stays off for a whole-floor run, including the dock visit between a vacuum pass and a mop pass, where `job_active` never turns on. What it means varies by model, so check it against your robot before automating on it |
 
 Room buttons, the clean mode select and the Deep button appear automatically when room data is available from the Shark cloud. The water flow select appears on models that report `MopPlateAttached`, and the Wet/Dry clean mode plus Deep button on models that report a real `CleaningParameters` value. That's auto-detection from shadow fields, and it isn't perfect: some vacuum-only models (a UR2360EEUS, for one) carry mop fields too. If a robot gets mop controls it can't use, or misses ones it should have, list it in `NO_MOP_ROBOTS` or `MOP_ROBOTS`.
 
 To save cloud calls, the robot list is re-read hourly rather than every poll, so a robot you add in the SharkClean app shows up within an hour (or right away after a restart).
 
-Every entity goes unavailable when either the robot or shark2mqtt itself is down: entities watch both `shark2mqtt/<id>/available` and the bridge's `shark2mqtt/status` (which the broker sets to `offline` if shark2mqtt dies). A robot also goes unavailable when the Shark cloud reports it offline for two polls in a row; the vacuum's `cloud_online` attribute shows that flag. Room buttons for names that don't slug to Latin characters (Cyrillic, Chinese, ...) get a short hash in their ID, so each room gets its own button.
+Every entity goes unavailable when either the robot or shark2mqtt itself is down: entities watch both `shark2mqtt/<id>/available` and the bridge's `shark2mqtt/status` (which the broker sets to `offline` if shark2mqtt dies). A robot also goes unavailable when the Shark cloud reports it offline for two polls in a row; the vacuum's `cloud_online` attribute shows that flag. One exception: a robot on the legacy Ayla backend stays available while it has reported data in the last 24 hours, because Ayla lists some working robots as offline. Room buttons for names that don't slug to Latin characters (Cyrillic, Chinese, ...) get a short hash in their ID, so each room gets its own button.
 
 Each robot also has an "error" device trigger for automations, fed by `shark2mqtt/<id>/error_event`, which fires once each time a new error code appears.
 

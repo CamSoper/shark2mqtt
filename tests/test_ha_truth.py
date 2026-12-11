@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -214,6 +215,93 @@ async def test_cloud_offline_robot_goes_unavailable_after_two_polls():
     assert availability() == "online"
     attrs = [p for t, p, _ in calls if t.endswith("/attributes")][-1]
     assert attrs["cloud_online"] is True
+
+
+# --- Issue #74: Ayla says Offline but the robot is reporting -------------------
+
+
+def ayla_props(reported_ago: timedelta | None, set_ago: timedelta | None = None) -> list:
+    def stamp(ago):
+        if ago is None:
+            return "null"
+        return (datetime.now(timezone.utc) - ago).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    return [
+        {"property": {"name": "GET_RSSI", "value": -54, "data_updated_at": stamp(reported_ago)}},
+        {"property": {"name": "GET_Battery_Capacity", "value": 100, "data_updated_at": "null"}},
+        {"property": {"name": "SET_Operating_Mode", "value": 3, "data_updated_at": stamp(set_ago)}},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_ayla_offline_flag_with_fresh_data_stays_available():
+    client, calls = capture_client()
+    robot = ayla_robot(online=False)
+    robot.update_properties(ayla_props(timedelta(minutes=10)))
+    assert robot.is_online is False and robot.is_reachable is True
+    for _ in range(3):
+        await client.publish_state(robot)
+    assert [p for t, p, _ in calls if t.endswith("/available")] == ["online"] * 3
+    # The attribute stays the cloud's raw flag.
+    assert [p for t, p, _ in calls if t.endswith("/attributes")][-1]["cloud_online"] is False
+
+
+@pytest.mark.asyncio
+async def test_ayla_offline_flag_with_stale_data_goes_unavailable():
+    client, calls = capture_client()
+    robot = ayla_robot(online=False)
+    # A record left behind by a migration: old reports, but a command we
+    # sent last minute stamped a SET_ property. That must not count.
+    robot.update_properties(ayla_props(timedelta(days=400), set_ago=timedelta(minutes=1)))
+    assert robot.is_reachable is False
+    await client.publish_state(robot)
+    await client.publish_state(robot)
+    assert [p for t, p, _ in calls if t.endswith("/available")] == ["online", "offline"]
+
+
+def test_ayla_offline_flag_without_timestamps_is_unreachable():
+    robot = ayla_robot(online=False)
+    robot.update_properties(ayla_props(None))
+    assert robot.last_reported_at is None and robot.is_reachable is False
+    robot.update_properties([{"property": {"name": "GET_RSSI", "data_updated_at": "garbage"}}])
+    assert robot.is_reachable is False
+
+
+def test_fresh_timestamps_dont_rescue_a_skegox_robot():
+    off = vac(connected=False)
+    off.last_reported_at = datetime.now(timezone.utc)
+    assert off.is_reachable is False
+    assert vac(connected=True).is_reachable is True
+
+
+def test_ayla_merge_keeps_reporting_robot_and_drops_stale_one():
+    live, stale = ayla_robot("AC1", online=False), ayla_robot("AC2", online=False)
+    live.update_properties(ayla_props(timedelta(hours=1)))
+    stale.update_properties(ayla_props(timedelta(days=400)))
+    kept = main_mod._ayla_only_devices([live, stale], {"SND1"})
+    assert [d.dsn for d in kept] == ["AC1"]
+
+
+# --- Issue #64: MissionComplete as a raw attribute ----------------------------
+
+
+@pytest.mark.parametrize("raw, want", [
+    (True, True), (False, False), (1, True), (0, False), ("yes", None), (7, None),
+])
+def test_mission_complete_attribute(raw, want):
+    device = make_skegox_device()
+    device["shadow"]["properties"]["reported"]["MissionComplete"] = {"value": raw}
+    attrs = SharkVacuum.from_skegox(device).to_attributes_payload()
+    assert attrs.get("mission_complete") is want
+    assert ("mission_complete" in attrs) is (want is not None)
+
+
+def test_mission_complete_absent_adds_nothing_and_never_drives_state():
+    plain = vac()
+    assert "mission_complete" not in plain.to_attributes_payload()
+    # UR2850 reads MissionComplete=True in the middle of a mop run.
+    mopping = make_ur2850("cleaning_wet")
+    assert mopping.mission_complete is True and mopping.ha_state == "cleaning"
 
 
 # --- SHK-13 ------------------------------------------------------------------
