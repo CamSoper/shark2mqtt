@@ -1,0 +1,70 @@
+name: Release
+
+# Merging releases/vX.Y.Z.md to main publishes vX.Y.Z (releases/README.md).
+on:
+  push:
+    branches: [main]
+    paths: ['releases/v*.md']
+
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  # Runs third-party code, so it gets no write access.
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements-dev.txt
+      - run: python -m pytest tests/ -q -W error
+
+  publish:
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write  # create the tag and release
+      actions: write   # start the image build
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Find the new version
+        id: find
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          version="$(.github/scripts/new-release.sh "$BEFORE" "$GITHUB_SHA")"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      # Safe to re-run if the build step below fails.
+      - name: Create the release
+        if: steps.find.outputs.version != ''
+        env:
+          VERSION: ${{ steps.find.outputs.version }}
+        run: |
+          gh release view "$VERSION" >/dev/null 2>&1 ||
+            gh release create "$VERSION" --target "$GITHUB_SHA" \
+              --title "$VERSION" --notes-file "releases/$VERSION.md"
+
+      # GitHub doesn't start workflows for tags made with the workflow token,
+      # so start the build on the tag directly.
+      - name: Build the image
+        if: steps.find.outputs.version != ''
+        env:
+          VERSION: ${{ steps.find.outputs.version }}
+        run: gh workflow run docker-publish.yml --ref "$VERSION"

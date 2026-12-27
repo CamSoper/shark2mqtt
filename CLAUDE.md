@@ -25,6 +25,8 @@ Standalone Python service bridging SharkNinja robot vacuums to Home Assistant vi
 
 ## Releases
 
+To release, add `releases/vX.Y.Z.md` with the notes and merge it to `main`; `release.yml` does the rest (`releases/README.md`). Pushing a `vX.Y.Z` tag or publishing a release by hand still works.
+
 Local git tags may be stale. When tagging a release, always check GitHub for the latest tag (e.g., `gh api repos/CamSoper/shark2mqtt/tags --jq '.[0].name'`) before determining the next version number.
 
 ## If Message Signing Starts Being Enforced
